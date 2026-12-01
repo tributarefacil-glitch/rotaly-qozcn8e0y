@@ -892,14 +892,17 @@ onRecordAfterUpdateSuccess((e) => {
         flag_amarela_retorno: returnFlagAmarela,
       }
 
-      // TETO DE COERÊNCIA IDEMPOTENTE:
-      // km_gps_total saneado deve ser plausível (<= 2x km_viario quando este existir)
-      // Se estourar 2x km viário por ruído/pings fantasma, limitar a teto plausível (1.15x km_viario)
-      if (kmViarioTotal > 0 && kmGpsTotal > kmViarioTotal * 2) {
+      // TETO DE COERÊNCIA IDEMPOTENTE (margem recalibrada pós-ponte de lacunas):
+      // Com a ponte, o km GPS agora INCLUI os trechos atravessados durante lacunas de sinal
+      // (linha reta entre os pings que cercam a lacuna). Um trajeto real por rodovia com
+      // lacunas pode somar legitimamente mais que 2x o viário do OSRM, porque o viário
+      // do planejamento não conhece desvios/retorno real. Margem escolhida: teto só acima
+      // de 3x km viário (pings fantasma/ruído grosseiro), limitando a 1.30x km viário.
+      if (kmViarioTotal > 0 && kmGpsTotal > kmViarioTotal * 3) {
         console.warn(
-          `[canonical_telemetry_engine] Teto de coerência acionado: km_gps_total=${kmGpsTotal} > 2x ${kmViarioTotal} km viário. Limitando a ${(kmViarioTotal * 1.15).toFixed(2)} km.`,
+          `[canonical_telemetry_engine] Teto de coerência acionado: km_gps_total=${kmGpsTotal} > 3x ${kmViarioTotal} km viário. Limitando a ${(kmViarioTotal * 1.3).toFixed(2)} km.`,
         )
-        kmGpsTotal = Number((kmViarioTotal * 1.15).toFixed(2))
+        kmGpsTotal = Number((kmViarioTotal * 1.3).toFixed(2))
       }
 
       // REGRA DO USUÁRIO (20/10): Pagamento SEMPRE por KM VIÁRIO.
@@ -1522,6 +1525,21 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
 
     const pingsCount = pings.length
 
+    // PONTE_LACUNA_TELEMETRIA (alinhamento de caminhos): o endpoint manual usa a MESMA
+    // base deduplicada do fechamento automático, para que pernas e retorno à base somem
+    // exatamente o mesmo conjunto de pings que o km total (sanitizePingsAndComputeTelemetry).
+    // Se deduplicatePingList não estiver no escopo do router, segue com a lista crua
+    // (a ponte de lacunas continua aplicada em todos os caminhos de qualquer forma).
+    let dedupedEndpointPings = pings
+    try {
+      if (typeof deduplicatePingList === 'function') {
+        dedupedEndpointPings = deduplicatePingList(pings, haversineDistMeters)
+      }
+    } catch (dedupErrEp) {
+      console.log('[canonical_telemetry_engine:post] dedupe indisponível no endpoint:', dedupErrEp)
+      dedupedEndpointPings = pings
+    }
+
     // GUARDA DA FRENTE 2: pings_count = 0 quando existem pings na janela = log de erro visível + audit_trail (user_id vazio, actor_name='Sistema', metadata.system_trigger=true)
     if (pingsCount === 0) {
       try {
@@ -1679,15 +1697,15 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
           : finishMs + TOLERANCE_MS
 
         let legHadInsufficientGap = false
-        for (let p = 1; p < pingsCount; p++) {
-          const ptTime = new Date(pings[p].getString('created')).getTime()
-          const prevPtTime = new Date(pings[p - 1].getString('created')).getTime()
+        for (let p = 1; p < dedupedEndpointPings.length; p++) {
+          const ptTime = new Date(dedupedEndpointPings[p].getString('created')).getTime()
+          const prevPtTime = new Date(dedupedEndpointPings[p - 1].getString('created')).getTime()
           const deltaSec = Math.max(0, Math.round((ptTime - prevPtTime) / 1000))
           if (ptTime >= prevStopArrival && ptTime <= thisStopArrival) {
-            const pPrevLat = pings[p - 1].getFloat('lat')
-            const pPrevLng = pings[p - 1].getFloat('lng')
-            const pCurrLat = pings[p].getFloat('lat')
-            const pCurrLng = pings[p].getFloat('lng')
+            const pPrevLat = dedupedEndpointPings[p - 1].getFloat('lat')
+            const pPrevLng = dedupedEndpointPings[p - 1].getFloat('lng')
+            const pCurrLat = dedupedEndpointPings[p].getFloat('lat')
+            const pCurrLng = dedupedEndpointPings[p].getFloat('lng')
             const pDistM = haversineDistMeters(pPrevLat, pPrevLng, pCurrLat, pCurrLng)
             const pSpeedKmh = deltaSec > 0 ? (pDistM / deltaSec) * 3.6 : 0
             const isPerezFrozen =
@@ -1768,14 +1786,14 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
       }
     }
 
-    // TETO DE COERÊNCIA IDEMPOTENTE NO ENDPOINT MANUAL:
-    // km_gps_total saneado deve ser plausível (<= 2x km_viario quando este existir)
-    // Se estourar 2x km viário por ruído/pings fantasma, limitar a teto plausível (1.15x km_viario)
-    if (kmViarioTotal > 0 && kmGpsTotal > kmViarioTotal * 2) {
+    // TETO DE COERÊNCIA IDEMPOTENTE NO ENDPOINT MANUAL (margem recalibrada pós-ponte):
+    // Mesma margem do fechamento automático: teto só acima de 3x km viário (pings fantasma),
+    // limitando a 1.30x km viário. Com a ponte de lacunas, o km GPS legítimo subiu.
+    if (kmViarioTotal > 0 && kmGpsTotal > kmViarioTotal * 3) {
       console.warn(
-        `[canonical_telemetry_engine:post] Teto de coerência acionado: km_gps_total=${kmGpsTotal} > 2x ${kmViarioTotal} km viário. Limitando a ${(kmViarioTotal * 1.15).toFixed(2)} km.`,
+        `[canonical_telemetry_engine:post] Teto de coerência acionado: km_gps_total=${kmGpsTotal} > 3x ${kmViarioTotal} km viário. Limitando a ${(kmViarioTotal * 1.3).toFixed(2)} km.`,
       )
-      kmGpsTotal = Number((kmViarioTotal * 1.15).toFixed(2))
+      kmGpsTotal = Number((kmViarioTotal * 1.3).toFixed(2))
     }
 
     // FALHA 1 (ENDPOINT): CÔMPUTO DO TRECHO DE RETORNO À BASE VIA PINGS REAIS (SEM ORDER_ID)
@@ -1802,8 +1820,8 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
     const returnPings = []
     let lastPingNearBaseIdx = -1
 
-    for (let pIdx = 0; pIdx < pingsCount; pIdx++) {
-      const pingRecord = pings[pIdx]
+    for (let pIdx = 0; pIdx < dedupedEndpointPings.length; pIdx++) {
+      const pingRecord = dedupedEndpointPings[pIdx]
       const pTime = new Date(pingRecord.getString('created')).getTime()
       if (pTime >= maxStopArrivalMs) {
         const pLat = pingRecord.getFloat('lat')
