@@ -175,6 +175,12 @@ onRecordAfterUpdateSuccess((e) => {
           dMeters < 1.5
 
         if (deltaSec > 90) {
+          // PONTE_LACUNA_TELEMETRIA: a distância atravessando a lacuna nunca pode ser
+          // menor que a linha reta entre os dois pings que a cercam. Soma a haversine
+          // do intervalo em vez de descartar todo o trecho percorrido durante o apagão.
+          const gapBridgeSec = 900 // 15 min: acima disso não inventa km
+          const bridgeMeters = deltaSec <= gapBridgeSec ? dMeters : 0
+          kmGpsTotalMeters += bridgeMeters
           telemetryGaps.push({
             gap_index: gapsCount + 1,
             start_iso: prev.getString('created'),
@@ -183,6 +189,8 @@ onRecordAfterUpdateSuccess((e) => {
             duration_minutes: Number((deltaSec / 60).toFixed(1)),
             prev_coords: { lat: prevLat, lng: prevLng },
             curr_coords: { lat: currLat, lng: currLng },
+            bridged_km: Number((bridgeMeters / 1000).toFixed(2)),
+            insufficient_data: deltaSec > gapBridgeSec,
           })
           gapsCount++
           gapsTotalSeconds += deltaSec
@@ -645,11 +653,12 @@ onRecordAfterUpdateSuccess((e) => {
             ? new Date(stop.actual_arrival).getTime() + TOLERANCE_MS
             : finishMs + TOLERANCE_MS
 
+          let legHadInsufficientGap = false
           for (let p = 1; p < pingsCount; p++) {
             const ptTime = new Date(dedupedPings[p].getString('created')).getTime()
             const prevPtTime = new Date(dedupedPings[p - 1].getString('created')).getTime()
             const deltaSec = Math.max(0, Math.round((ptTime - prevPtTime) / 1000))
-            if (deltaSec <= 90 && ptTime >= prevStopArrival && ptTime <= thisStopArrival) {
+            if (ptTime >= prevStopArrival && ptTime <= thisStopArrival) {
               const pPrevLat = dedupedPings[p - 1].getFloat('lat')
               const pPrevLng = dedupedPings[p - 1].getFloat('lng')
               const pCurrLat = dedupedPings[p].getFloat('lat')
@@ -660,13 +669,25 @@ onRecordAfterUpdateSuccess((e) => {
                 (Math.abs(pPrevLat - pCurrLat) < 0.00002 &&
                   Math.abs(pPrevLng - pCurrLng) < 0.00002) ||
                 pDistM < 1.5
-              if (!isPerezFrozen && pSpeedKmh <= 90) {
+              if (deltaSec > 90) {
+                // PONTE_LACUNA_TELEMETRIA: fecha a lacuna somando a linha reta (haversine)
+                // entre o último ping antes e o primeiro depois; > 15 min não inventa km.
+                if (deltaSec <= 900) {
+                  legPingsMeters += pDistM
+                } else {
+                  legHadInsufficientGap = true
+                }
+              } else if (!isPerezFrozen && pSpeedKmh <= 90) {
                 legPingsMeters += pDistM
               }
             }
           }
 
           leg.km_gps = Number((legPingsMeters / 1000).toFixed(2))
+          if (legHadInsufficientGap) {
+            // PONTE_LACUNA_TELEMETRIA: perna com lacuna > 15 min = dados insuficientes
+            leg.is_insufficient_data = true
+          }
           accumulatedLegGpsMeters += legPingsMeters
 
           // Propagar deviation_reason do pedido para a perna correspondente
@@ -802,12 +823,26 @@ onRecordAfterUpdateSuccess((e) => {
         effectiveReturnPings = returnPings.slice(0, lastPingNearBaseIdx + 1)
       }
 
+      let returnHadInsufficientGap = false
       if (effectiveReturnPings.length >= 2) {
         for (let rIdx = 1; rIdx < effectiveReturnPings.length; rIdx++) {
           const pPrev = effectiveReturnPings[rIdx - 1]
           const pCurr = effectiveReturnPings[rIdx]
           const deltaSec = Math.max(0, Math.round((pCurr.timestamp - pPrev.timestamp) / 1000))
-          if (deltaSec <= 120) {
+          if (deltaSec > 120) {
+            // PONTE_LACUNA_TELEMETRIA: fecha a lacuna da volta à base somando a linha reta
+            // (haversine) entre os pings que a cercam; > 15 min não inventa km.
+            if (deltaSec <= 900) {
+              returnGpsMetersCalculated += haversineDistMeters(
+                pPrev.lat,
+                pPrev.lng,
+                pCurr.lat,
+                pCurr.lng,
+              )
+            } else {
+              returnHadInsufficientGap = true
+            }
+          } else {
             const dStepM = haversineDistMeters(pPrev.lat, pPrev.lng, pCurr.lat, pCurr.lng)
             const pSpeedKmh = deltaSec > 0 ? (dStepM / deltaSec) * 3.6 : 0
             const isFrozen =
@@ -829,6 +864,10 @@ onRecordAfterUpdateSuccess((e) => {
       }
 
       const kmGpsRetorno = Number((returnGpsMetersCalculated / 1000).toFixed(2))
+      // PONTE_LACUNA_TELEMETRIA: lacuna > 15 min na volta marca flag amarela (dados insuficientes)
+      if (returnHadInsufficientGap) {
+        returnFlagAmarela = true
+      }
 
       const lastLeg = legsData.find((l) => l.is_return) || null
       if (lastLeg) {
@@ -849,6 +888,7 @@ onRecordAfterUpdateSuccess((e) => {
         km_gps_retorno: kmGpsRetorno,
         contado_uma_vez: true,
         endpoint_near_base: isReturnEndpointNearBase,
+        insufficient_data_gap: returnHadInsufficientGap,
         flag_amarela_retorno: returnFlagAmarela,
       }
 
@@ -879,7 +919,9 @@ onRecordAfterUpdateSuccess((e) => {
       }
       const hasSevereGaps = gapsCount >= 3 || gapsTotalSeconds >= 180
       const hasInsufficientPings = pingsCount < 5 && kmViarioTotal > 1.0
-      if (returnFlagAmarela || hasSevereGaps || hasInsufficientPings) {
+      // PONTE_LACUNA_TELEMETRIA: lote com perna com lacuna > 15 min = dados insuficientes
+      const hasInsufficientGapLegs = legsData.some((l) => l.is_insufficient_data === true)
+      if (returnFlagAmarela || hasSevereGaps || hasInsufficientPings || hasInsufficientGapLegs) {
         status = 'yellow_flag'
       }
 
@@ -945,6 +987,7 @@ onRecordAfterUpdateSuccess((e) => {
           is_bicycle: isBicycle,
           diff_pct: diffPct,
           trigger_origin: triggerOrigin,
+          insufficient_gap_legs: legsData.filter((l) => l.is_insufficient_data === true).length,
           processed_at: new Date().toISOString(),
           stops_count: stops.length,
           orders_count: orders.length,
@@ -1635,11 +1678,12 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
           ? new Date(stop.actual_arrival).getTime() + TOLERANCE_MS
           : finishMs + TOLERANCE_MS
 
+        let legHadInsufficientGap = false
         for (let p = 1; p < pingsCount; p++) {
           const ptTime = new Date(pings[p].getString('created')).getTime()
           const prevPtTime = new Date(pings[p - 1].getString('created')).getTime()
           const deltaSec = Math.max(0, Math.round((ptTime - prevPtTime) / 1000))
-          if (deltaSec <= 90 && ptTime >= prevStopArrival && ptTime <= thisStopArrival) {
+          if (ptTime >= prevStopArrival && ptTime <= thisStopArrival) {
             const pPrevLat = pings[p - 1].getFloat('lat')
             const pPrevLng = pings[p - 1].getFloat('lng')
             const pCurrLat = pings[p].getFloat('lat')
@@ -1650,13 +1694,25 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
               (Math.abs(pPrevLat - pCurrLat) < 0.00002 &&
                 Math.abs(pPrevLng - pCurrLng) < 0.00002) ||
               pDistM < 1.5
-            if (!isPerezFrozen && pSpeedKmh <= 90) {
+            if (deltaSec > 90) {
+              // PONTE_LACUNA_TELEMETRIA: fecha a lacuna somando a linha reta (haversine)
+              // entre o último ping antes e o primeiro depois; > 15 min não inventa km.
+              if (deltaSec <= 900) {
+                legPingsMeters += pDistM
+              } else {
+                legHadInsufficientGap = true
+              }
+            } else if (!isPerezFrozen && pSpeedKmh <= 90) {
               legPingsMeters += pDistM
             }
           }
         }
 
         leg.km_gps = Number((legPingsMeters / 1000).toFixed(2))
+        if (legHadInsufficientGap) {
+          // PONTE_LACUNA_TELEMETRIA: perna com lacuna > 15 min = dados insuficientes
+          leg.is_insufficient_data = true
+        }
         accumulatedLegGpsMeters += legPingsMeters
       } else if (leg.is_return) {
         const returnGpsMeters = Math.max(0, kmGpsTotalMeters - accumulatedLegGpsMeters)
@@ -1771,12 +1827,26 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
       effectiveReturnPings = returnPings.slice(0, lastPingNearBaseIdx + 1)
     }
 
+    let returnHadInsufficientGap = false
     if (effectiveReturnPings.length >= 2) {
       for (let rIdx = 1; rIdx < effectiveReturnPings.length; rIdx++) {
         const pPrev = effectiveReturnPings[rIdx - 1]
         const pCurr = effectiveReturnPings[rIdx]
         const deltaSec = Math.max(0, Math.round((pCurr.timestamp - pPrev.timestamp) / 1000))
-        if (deltaSec <= 120) {
+        if (deltaSec > 120) {
+          // PONTE_LACUNA_TELEMETRIA: fecha a lacuna da volta à base somando a linha reta
+          // (haversine) entre os pings que a cercam; > 15 min não inventa km.
+          if (deltaSec <= 900) {
+            returnGpsMetersCalculated += haversineDistMeters(
+              pPrev.lat,
+              pPrev.lng,
+              pCurr.lat,
+              pCurr.lng,
+            )
+          } else {
+            returnHadInsufficientGap = true
+          }
+        } else {
           const dStepM = haversineDistMeters(pPrev.lat, pPrev.lng, pCurr.lat, pCurr.lng)
           const pSpeedKmh = deltaSec > 0 ? (dStepM / deltaSec) * 3.6 : 0
           const isFrozen =
@@ -1798,6 +1868,10 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
     }
 
     const kmGpsRetorno = Number((returnGpsMetersCalculated / 1000).toFixed(2))
+    // PONTE_LACUNA_TELEMETRIA: lacuna > 15 min na volta marca flag amarela (dados insuficientes)
+    if (returnHadInsufficientGap) {
+      returnFlagAmarela = true
+    }
 
     const lastLeg = legsData.find((l) => l.is_return) || null
     if (lastLeg) {
@@ -1815,6 +1889,7 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
       km_gps_retorno: kmGpsRetorno,
       contado_uma_vez: true,
       endpoint_near_base: isReturnEndpointNearBase,
+      insufficient_data_gap: returnHadInsufficientGap,
       flag_amarela_retorno: returnFlagAmarela,
     }
 
@@ -1828,7 +1903,14 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
     }
     const hasSevereGapsHttp = gapsCount >= 3 || gapsTotalSeconds >= 180
     const hasInsufficientPingsHttp = pingsCount < 5 && kmViarioTotal > 1.0
-    if (returnFlagAmarela || hasSevereGapsHttp || hasInsufficientPingsHttp) {
+    // PONTE_LACUNA_TELEMETRIA: lote com perna com lacuna > 15 min = dados insuficientes
+    const hasInsufficientGapLegsHttp = legsData.some((l) => l.is_insufficient_data === true)
+    if (
+      returnFlagAmarela ||
+      hasSevereGapsHttp ||
+      hasInsufficientPingsHttp ||
+      hasInsufficientGapLegsHttp
+    ) {
       status = 'yellow_flag'
     }
 
@@ -1886,6 +1968,7 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
         is_bicycle: isBicycle,
         diff_pct: diffPct,
         trigger_origin: 'manual_http_trigger',
+        insufficient_gap_legs: legsData.filter((l) => l.is_insufficient_data === true).length,
         processed_at: new Date().toISOString(),
         stops_count: stops.length,
         orders_count: orders.length,
