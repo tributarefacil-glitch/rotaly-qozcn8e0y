@@ -18,21 +18,22 @@
  * canônico vive em pocketbase/hooks/canonical_telemetry_engine.js (JS puro,
  * executado no PocketBase/Goja, sem exports CommonJS/ESM), então aqui ele é
  * exercitado de DUAS formas complementares:
- *  1. Extração textual do arquivo cru: prova que TODOS os caminhos de soma de km
+ *  1. Execução REAL da lógica canônica nos TRÊS pontos de soma (v0.0.633):
+ *     o corpo real de sanitizePingsAndComputeTelemetry (km total), o loop real
+ *     de PERNAS do fechamento automático e o loop real de RETORNO À BASE
+ *     (extraídos do arquivo cru com escopo intacto) rodam sobre pings
+ *     sintéticos com lacuna de ~10 min em rodovia e com lacuna de 91-120s —
+ *     o km computado deve incluir a distância da lacuna em TODOS os pontos.
+ *  2. Varredura textual do arquivo cru: prova que TODOS os caminhos de soma de km
  *     (total, pernas do fechamento automático, pernas do endpoint manual,
- *     retorno à base nos dois caminhos) aplicam a ponte e que NENHUM caminho
- *     descarta lacuna sem somar (varredura de regressão da classe inteira).
- *  2. Execução REAL da lógica canônica: o mesmo corpo de sanitizePingsAndComputeTelemetry
- *     (extraído do arquivo cru com seu escopo intacto) roda sobre pings sintéticos
- *     com lacuna de ~10 min em rodovia — o km computado deve incluir a distância
- *     da lacuna, tanto no km total quanto na devolução por pernas/retorno.
+ *     retorno à base nos dois caminhos) aplicam a ponte com o MESMO limiar e que
+ *     NENHUM caminho descarta lacuna sem somar (regressão da classe inteira).
  */
 
 import { describe, it, expect } from 'vitest'
 import { haversineDistanceMeters } from '@/lib/geo'
 import { calculateRealKmForOrder } from '@/lib/telemetryKmEngine'
-import type { OrderStopCoords } from '@/lib/geo'
-import type { LocationRecord } from '@/types/delivery'
+import type { LocationRecord, OrderRecord } from '@/types/delivery'
 
 const fontes = import.meta.glob('/{src,pocketbase}/**/*.{ts,tsx,js}', {
   query: '?raw',
@@ -61,7 +62,8 @@ const FAR_9KM = { lat: -22.77875, lng: -43.2936013 } // ~9.0 km ao sul da base
 const makePing = (id: string, lat: number, lng: number, iso: string, accuracy = 12) => ({
   id,
   getString: (k: string) => (k === 'created' ? iso : ''),
-  getFloat: (k: string) => (k === 'lat' ? lat : k === 'lng' ? lng : k === 'accuracy' ? accuracy : 0),
+  getFloat: (k: string) =>
+    k === 'lat' ? lat : k === 'lng' ? lng : k === 'accuracy' ? accuracy : 0,
   getBool: () => false,
 })
 
@@ -99,7 +101,11 @@ function runSanitizeTelemetry(pingList: ReturnType<typeof makePing>[]) {
     distFn: (a: number, b: number, c: number, d: number) => number,
   ) => {
     kmGpsTotalMeters: number
-    telemetryGaps: Array<{ duration_seconds: number; bridged_km: number; insufficient_data: boolean }>
+    telemetryGaps: Array<{
+      duration_seconds: number
+      bridged_km: number
+      insufficient_data: boolean
+    }>
     gapsCount: number
     gapsTotalSeconds: number
     telemetrySegments: number[][]
@@ -108,7 +114,83 @@ function runSanitizeTelemetry(pingList: ReturnType<typeof makePing>[]) {
   return fn(pingList, haversineDistanceMeters)
 }
 
+// Extrai um bloco { ... } balanceado do engine cru (mesma técnica do extrator acima)
+function extrairBloco(fonte: string, openBraceIdx: number): string {
+  let depth = 0
+  for (let i = openBraceIdx; i < fonte.length; i++) {
+    if (fonte[i] === '{') depth++
+    else if (fonte[i] === '}') {
+      depth--
+      if (depth === 0) return fonte.slice(openBraceIdx, i + 1)
+    }
+  }
+  throw new Error('Bloco não fechado no fonte do engine')
+}
+
+// Extrai e executa o loop de PERNAS do fechamento automático do motor canônico
+// (line 657: `for (let p = 1; p < pingsCount; p++)`). O endpoint manual tem um
+// corpo idêntico — alinhamento garantido pela varredura textual abaixo.
+function runLegLoop(
+  pings: ReturnType<typeof makePing>[],
+  prevStopArrivalMs: number,
+  thisStopArrivalMs: number,
+) {
+  const marker = 'for (let p = 1; p < pingsCount; p++) {'
+  const startIdx = ENGINE.indexOf(marker)
+  expect(startIdx).toBeGreaterThan(0)
+  const loopSource = extrairBloco(ENGINE, startIdx + marker.length - 1)
+  const fn = new Function(
+    'dedupedPings',
+    'pingsCount',
+    'prevStopArrival',
+    'thisStopArrival',
+    'haversineDistMeters',
+    `let legPingsMeters = 0;
+     let legHadInsufficientGap = false;
+     ${loopSource}
+     return { legPingsMeters, legHadInsufficientGap };`,
+    // eslint-disable-next-line no-new-func
+  ) as (
+    p: unknown[],
+    n: number,
+    a: number,
+    b: number,
+    d: (x1: number, y1: number, x2: number, y2: number) => number,
+  ) => { legPingsMeters: number; legHadInsufficientGap: boolean }
+  return fn(pings, pings.length, prevStopArrivalMs, thisStopArrivalMs, haversineDistanceMeters)
+}
+
+// Extrai e executa o loop de RETORNO À BASE do fechamento automático (mesmo corpo
+// do endpoint manual — alinhamento garantido pela varredura textual abaixo)
+function runReturnLoop(pings: Array<{ lat: number; lng: number; timestamp: number }>) {
+  const marker = 'for (let rIdx = 1; rIdx < effectiveReturnPings.length; rIdx++) {'
+  const startIdx = ENGINE.indexOf(marker)
+  expect(startIdx).toBeGreaterThan(0)
+  const loopSource = extrairBloco(ENGINE, startIdx + marker.length - 1)
+  const fn = new Function(
+    'effectiveReturnPings',
+    'haversineDistMeters',
+    `let returnGpsMetersCalculated = 0;
+     let returnHadInsufficientGap = false;
+     ${loopSource}
+     return { returnGpsMetersCalculated, returnHadInsufficientGap };`,
+    // eslint-disable-next-line no-new-func
+  ) as (
+    p: unknown[],
+    d: (x1: number, y1: number, x2: number, y2: number) => number,
+  ) => { returnGpsMetersCalculated: number; returnHadInsufficientGap: boolean }
+  return fn(pings, haversineDistanceMeters)
+}
+
+const retPing = (lat: number, lng: number, timestampMs: number) => ({
+  lat,
+  lng,
+  timestamp: timestampMs,
+  distToBase: haversineDistanceMeters(lat, lng, BASE.lat, BASE.lng),
+})
+
 const T0 = '2026-12-01 11:55:00.000Z'
+const T0_MS = new Date(T0.replace(' ', 'T') + 'Z').getTime()
 
 describe('PONTE_LACUNA_TELEMETRIA — km não pode sumir em lacuna de sinal (motor canônico real)', () => {
   it('lacuna de ~10 min em rodovia: linha reta entre os pings que cercam a lacuna entra no km total', () => {
@@ -132,20 +214,20 @@ describe('PONTE_LACUNA_TELEMETRIA — km não pode sumir em lacuna de sinal (mot
 
     // O km computado DEVE incluir a linha reta da lacuna (~8.1 km entre o ping 19 e o 20)
     const kmTotal = res.kmGpsTotalMeters / 1000
-    const gapBridgeKm = haversineDistanceMeters(
-      lastBefore.getFloat('lat'),
-      lastBefore.getFloat('lng'),
-      FAR.lat,
-      FAR.lng,
-    ) / 1000
+    const gapBridgeKm =
+      haversineDistanceMeters(
+        lastBefore.getFloat('lat'),
+        lastBefore.getFloat('lng'),
+        FAR.lat,
+        FAR.lng,
+      ) / 1000
     expect(res.gapsCount).toBe(1)
     expect(res.telemetryGaps[0].duration_seconds).toBeGreaterThanOrEqual(600)
     expect(res.telemetryGaps[0].bridged_km).toBeGreaterThan(0)
     // Sem a ponte o km seria ~0.95 km; com a ponte precisa incluir o trecho da lacuna
     expect(kmTotal).toBeGreaterThan(0.95 + gapBridgeKm * 0.9)
     // Nenhum trecho entre dois pings gravados pode sumir: km >= distância direta início→fim
-    const directKm =
-      haversineDistanceMeters(BASE.lat, BASE.lng, FAR.lat, FAR.lng) / 1000
+    const directKm = haversineDistanceMeters(BASE.lat, BASE.lng, FAR.lat, FAR.lng) / 1000
     expect(kmTotal).toBeGreaterThanOrEqual(directKm)
   })
 
@@ -160,6 +242,65 @@ describe('PONTE_LACUNA_TELEMETRIA — km não pode sumir em lacuna de sinal (mot
     expect(res.telemetryGaps[0].bridged_km).toBe(0)
     expect(res.kmGpsTotalMeters).toBe(0)
   })
+
+  it('PERNA: lacuna de ~10 min em rodovia soma a ponte no km da perna', () => {
+    const pings: ReturnType<typeof makePing>[] = []
+    for (let i = 0; i < 20; i++) {
+      pings.push(makePing(`a${i}`, BASE.lat - i * 0.00045, BASE.lng, iso(T0, i * 5)))
+    }
+    for (let i = 1; i <= 20; i++) {
+      pings.push(
+        makePing(`b${i}`, BASE.lat - 0.009 - i * 0.00045, BASE.lng, iso(T0, 100 + 600 + i * 5)),
+      )
+    }
+    // Janela da perna cobre todos os pings
+    const res = runLegLoop(pings, new Date(T0.replace(' ', 'T') + 'Z').getTime() - 60000, 0)
+    // Sem ponte: ~0,95 km. Com a ponte precisa incluir o trecho da lacuna (~8,1 km)
+    expect(res.legPingsMeters / 1000).toBeGreaterThan(7)
+  })
+
+  it('PERNA: lacuna de 91-120s soma a ponte (classe do km total; não pode sumir)', () => {
+    const pings = [
+      makePing('g0', BASE.lat, BASE.lng, iso(T0, 0)),
+      makePing('g1', FAR.lat, FAR.lng, iso(T0, 100)), // 100s: 91-120s
+    ]
+    const res = runLegLoop(pings, new Date(T0.replace(' ', 'T') + 'Z').getTime() - 60000, 0)
+    expect(res.legPingsMeters).toBeCloseTo(
+      haversineDistanceMeters(BASE.lat, BASE.lng, FAR.lat, FAR.lng),
+      1,
+    )
+  })
+
+  it('RETORNO À BASE: lacuna de ~10 min em rodovia soma a ponte no km da volta', () => {
+    // Espelho do caso do Sandro (01/12, lote 1): sai da última entrega e a lacuna
+    // cobre o trecho de rodovia da volta. Pings a cada 5s, lacuna de 600s, pings de novo.
+    const ret: Array<{ lat: number; lng: number; timestamp: number }> = []
+    for (let i = 0; i < 20; i++) {
+      ret.push({ lat: FAR.lat + i * 0.00045, lng: FAR.lng, timestamp: T0_MS + i * 5000 })
+    }
+    for (let i = 1; i <= 20; i++) {
+      ret.push({
+        lat: FAR.lat + 0.009 + i * 0.00045,
+        lng: FAR.lng,
+        timestamp: T0_MS + (100 + 600 + i * 5) * 1000,
+      })
+    }
+    const res = runReturnLoop(ret)
+    // Sem ponte: ~0,95 km. Com a ponte precisa incluir o trecho da lacuna (~8,1 km)
+    expect(res.returnGpsMetersCalculated / 1000).toBeGreaterThan(7)
+  })
+
+  it('RETORNO À BASE: lacuna de 91-120s soma a ponte (mesmo limiar de pernas e total)', () => {
+    const ret = [
+      { lat: BASE.lat, lng: BASE.lng, timestamp: T0_MS },
+      { lat: FAR.lat, lng: FAR.lng, timestamp: T0_MS + 100_000 }, // 100s
+    ]
+    const res = runReturnLoop(ret)
+    expect(res.returnGpsMetersCalculated).toBeCloseTo(
+      haversineDistanceMeters(BASE.lat, BASE.lng, FAR.lat, FAR.lng),
+      1,
+    )
+  })
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -173,16 +314,14 @@ describe('Varredura de regressão: nenhum caminho de soma descarta lacuna sem so
     expect(ENGINE).toContain('const gapBridgeSec = 900')
   })
 
-  it('pernas do fechamento automático E do endpoint manual aplicam a ponte (>90s soma haversine, >900s flag)', () => {
-    // Ambos os loops de pernas: a lacuna >90s entra como linha reta até 15 min
-    const pernaBridges = ENGINE.match(/deltaSec > 90\)\s*\{\s*\/\/ PONTE_LACUNA_TELEMETRIA/g) || []
-    expect(pernaBridges.length).toBeGreaterThanOrEqual(2) // fechamento automático + endpoint manual
-  })
-
-  it('retorno à base aplica a ponte nos DOIS caminhos (fechamento automático e endpoint manual)', () => {
-    const retornoBridges =
-      ENGINE.match(/deltaSec > 120\)\s*\{\s*\/\/ PONTE_LACUNA_TELEMETRIA/g) || []
-    expect(retornoBridges.length).toBeGreaterThanOrEqual(2)
+  it('pernas + retorno à base: TODOS os 4 loops (2 pernas, 2 retorno) usam o MESMO limiar 90s', () => {
+    // Pernas do fechamento automático + endpoint manual e retorno à base dos dois
+    // caminhos: mesmo limiar (>90s soma haversine, >900s flag insuficiente).
+    // Regressão da classe: retorno com limiar diferente (120s) fazia lacuna de
+    // 91-120s entrar no km total e sumir nas pernas+retorno.
+    const bridges = ENGINE.match(/deltaSec > 90\)\s*\{\s*\/\/ PONTE_LACUNA_TELEMETRIA/g) || []
+    expect(bridges.length).toBe(4)
+    expect(ENGINE).not.toMatch(/deltaSec > \d+\)\s*\{\s*\/\/ PONTE_LACUNA_TELEMETRIA/g)
   })
 
   it('teto de coerência recalibrado pós-ponte: não corta km legítimo (teto só em 3x viário, limite 1.30x)', () => {
@@ -210,27 +349,47 @@ describe('Varredura de regressão: nenhum caminho de soma descarta lacuna sem so
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('telemetryKmEngine (frontend) — lacuna de sinal entra no km da entrega', () => {
-  it('km da entrega inclui a distância entre pings separados por lacuna >90s', () => {
-    const stops: OrderStopCoords[] = []
+  it('km total do GPS inclui a distância entre pings separados por lacuna >90s', () => {
+    const order = {
+      id: 'ord_test',
+      courier_id: 'cour_test',
+      status: 'delivered',
+      distance_km: 10,
+      return_trip_km: 0,
+      route_started: true,
+      start_base_lat: BASE.lat,
+      start_base_lng: BASE.lng,
+    } as unknown as OrderRecord
+    // Rota de 1 pedido: a janela cobre o dia todo; pings cercando a lacuna
     const pings: LocationRecord[] = [
-      { id: 'p0', lat: BASE.lat, lng: BASE.lng, created: iso(T0, 0) },
-      { id: 'p1', lat: FAR.lat, lng: FAR.lng, created: iso(T0, 690) }, // lacuna 11.5 min
+      {
+        id: 'p0',
+        lat: BASE.lat,
+        lng: BASE.lng,
+        user_id: 'cour_test',
+        created: iso(T0, 0),
+      },
+      {
+        id: 'p1',
+        lat: FAR.lat,
+        lng: FAR.lng,
+        user_id: 'cour_test',
+        created: iso(T0, 690), // lacuna de 11,5 min em rodovia
+      },
     ] as unknown as LocationRecord[]
 
     const resultado = calculateRealKmForOrder({
-      stops,
-      courierLocations: pings,
-      routeStartedAt: T0,
-      routeFinishedAt: iso(T0, 720),
-      orderDestinationCoords: { lat: FAR.lat, lng: FAR.lng },
-      baseCoords: BASE,
+      order,
+      allCourierLocations: pings,
+      courierEvents: [],
     })
 
     // O km computado precisa cobrir a distância direta entre os dois pings
-    expect(resultado.kmRealCalculado).toBeGreaterThanOrEqual(
-      Number(
-        (haversineDistanceMeters(BASE.lat, BASE.lng, FAR.lat, FAR.lng) / 1000).toFixed(2),
-      ),
+    expect(resultado.totalGpsKm).toBeGreaterThanOrEqual(
+      haversineDistanceMeters(BASE.lat, BASE.lng, FAR.lat, FAR.lng) / 1000,
+    )
+    expect(resultado.officialRealKm).toBeGreaterThanOrEqual(
+      haversineDistanceMeters(BASE.lat, BASE.lng, FAR.lat, FAR.lng) / 1000,
     )
   })
 })

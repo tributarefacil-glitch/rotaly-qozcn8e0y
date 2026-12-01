@@ -829,9 +829,11 @@ onRecordAfterUpdateSuccess((e) => {
           const pPrev = effectiveReturnPings[rIdx - 1]
           const pCurr = effectiveReturnPings[rIdx]
           const deltaSec = Math.max(0, Math.round((pCurr.timestamp - pPrev.timestamp) / 1000))
-          if (deltaSec > 120) {
+          if (deltaSec > 90) {
             // PONTE_LACUNA_TELEMETRIA: fecha a lacuna da volta à base somando a linha reta
             // (haversine) entre os pings que a cercam; > 15 min não inventa km.
+            // Mesmo limiar (90s) do km total e das pernas: lacuna de 91-120s não pode
+            // entrar no km total e sumir no retorno (kmGpsTotal = pernas + retorno).
             if (deltaSec <= 900) {
               returnGpsMetersCalculated += haversineDistMeters(
                 pPrev.lat,
@@ -1851,9 +1853,11 @@ routerAdd('POST', '/backend/v1/telemetria-lote/processar', (c) => {
         const pPrev = effectiveReturnPings[rIdx - 1]
         const pCurr = effectiveReturnPings[rIdx]
         const deltaSec = Math.max(0, Math.round((pCurr.timestamp - pPrev.timestamp) / 1000))
-        if (deltaSec > 120) {
+        if (deltaSec > 90) {
           // PONTE_LACUNA_TELEMETRIA: fecha a lacuna da volta à base somando a linha reta
           // (haversine) entre os pings que a cercam; > 15 min não inventa km.
+          // Mesmo limiar (90s) do km total e das pernas: lacuna de 91-120s não pode
+          // entrar no km total e sumir no retorno (kmGpsTotal = pernas + retorno).
           if (deltaSec <= 900) {
             returnGpsMetersCalculated += haversineDistMeters(
               pPrev.lat,
