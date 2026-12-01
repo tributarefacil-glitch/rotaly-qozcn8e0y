@@ -144,6 +144,71 @@ onRecordAfterCreateSuccess((e) => {
       )
     }
 
+    // [INTELIGENCIA DE ROTAS - COLETA] Nudge único por episódio: convida o entregador a tocar
+    // no botão de motivo de desvio (1 clique). NÃO altera cálculo de rota, km ou liberação de lote.
+    // Guarda de não-spam: marca o episódio com [nudge-enviado] e nunca repete no mesmo episódio;
+    // se o episódio já foi sinalizado (deviation_reason preenchido), não envia nudge.
+    const ensureDeviationNudge = (episode, trackingCode) => {
+      try {
+        const epNotes = episode.getString('notes') || ''
+        if (epNotes.includes('[nudge-enviado]')) return
+        if ((episode.getString('deviation_reason') || '') !== '') return
+        episode.set('notes', `${epNotes} [nudge-enviado]`)
+        $app.save(episode)
+        const nudgeMaxDev = episode.getInt('distance_deviation_meters') || 0
+        const nudgeCol = $app.findCollectionByNameOrId('notifications')
+        const nudge = new Record(nudgeCol)
+        nudge.set('user_id', episode.getString('courier_id'))
+        nudge.set('order_id', episode.getString('order_id'))
+        nudge.set('type', 'off_route')
+        nudge.set('title', 'Sinalize o motivo do desvio (1 toque)')
+        nudge.set(
+          'message',
+          `Detectamos uma situação fora da rota no pedido ${trackingCode} (${nudgeMaxDev}m do corredor). Se for o caso, toque no botão de motivo de desvio no app: Rua bloqueada, Area de risco, Alagamento ou Retorno mais rápido — registra em 1 toque e alimenta a inteligência de rotas.`,
+        )
+        nudge.set('is_read', false)
+        $app.save(nudge)
+      } catch (errNudge) {
+        console.log('[on_location_alert] Erro no nudge de motivo de desvio:', errNudge)
+      }
+    }
+
+    // [INTELIGENCIA DE ROTAS - COLETA] Fechamento enriquecido de episódio:
+    // grava duração total, distância máxima, coordenadas de início/fim e contexto do lote;
+    // quando o entregador não sinalizou o motivo, grava macro_reason='nao_sinalizado'
+    // para a base nunca ter vazio ambíguo (humano sinalizou vs. classificação automática).
+    const enrichClosedEpisode = (episode, closeTimeMs, closeTag, endLat, endLng, contextAddress) => {
+      try {
+        const epNotes = episode.getString('notes') || ''
+        if (epNotes.includes('[fechado')) return
+        const epCreatedMs = new Date(episode.getString('created')).getTime()
+        const totalDur = Math.max(1, Math.round((closeTimeMs - epCreatedMs) / 1000))
+        episode.set('stop_duration_seconds', totalDur)
+        if (endLat && endLng) {
+          episode.set('lat', endLat)
+          episode.set('lng', endLng)
+          const startLat = episode.getFloat('start_lat')
+          const startLng = episode.getFloat('start_lng')
+          if (!startLat || !startLng) {
+            // Episódios antigos sem coordenada de início gravada: evita campo vazio
+            episode.set('start_lat', endLat)
+            episode.set('start_lng', endLng)
+          }
+        }
+        if ((episode.getString('deviation_reason') || '') === '') {
+          episode.set('macro_reason', 'nao_sinalizado')
+        }
+        let enrichedNotes = `${epNotes} ${closeTag}`
+        if (contextAddress) {
+          enrichedNotes = `${enrichedNotes} [contexto cliente: ${contextAddress}]`
+        }
+        episode.set('notes', enrichedNotes)
+        $app.save(episode)
+      } catch (errEnrich) {
+        console.log('[on_location_alert] Erro ao enriquecer fechamento de episódio:', errEnrich)
+      }
+    }
+
     // Identificar última parada concluída (ou base de partida) e próxima parada pendente do lote
     // para calcular tolerância de via paralela (~400m do segmento direto entre paradas consecutivas)
     let lastCompletedStopCoords = null
@@ -447,18 +512,18 @@ onRecordAfterCreateSuccess((e) => {
 
           if (matchesBatch || isRecent) {
             try {
-              const epStart = new Date(episode.getString('created')).getTime()
-              const totalDur = Math.max(1, Math.round((currentLocTime - epStart) / 1000))
-              episode.set('stop_duration_seconds', totalDur)
-              episode.set(
-                'notes',
-                `${epNotes} [fechado - retornou ao corredor às ${new Date(currentLocTime).toISOString().slice(11, 19)} UTC]`,
+              enrichClosedEpisode(
+                episode,
+                currentLocTime,
+                `[fechado - retornou ao corredor às ${new Date(currentLocTime).toISOString().slice(11, 19)} UTC]`,
+                lat,
+                lng,
+                anchorOrder.getString('end_address'),
               )
-              $app.save(episode)
             } catch (errCloseEp) {
-              console.log(
-                '[on_location_alert] Erro ao fechar episódio ao voltar à rota:',
-                errCloseEp,
+               console.log(
+                 '[on_location_alert] Erro ao fechar episódio ao voltar à rota:',
+                 errCloseEp,
               )
             }
           }
@@ -544,10 +609,11 @@ onRecordAfterCreateSuccess((e) => {
             `Parada não planejada fora da rota a ${newMaxDev}m do trajeto (>600m). Duração acumulada: ${Math.round(totalDurationSec / 60)} min (${totalDurationSec}s) [lote: ${currentRouteBatchKey}].`,
           )
           $app.save(matchingEpisode)
+          ensureDeviationNudge(matchingEpisode, trackingCode)
         } catch (errUp) {
           console.log('Error updating existing stop episode:', errUp)
         }
-
+ 
         // Se a parada acabou de atingir ou ultrapassar 180s e ainda não alertou nos últimos 15 min, enviar notificação
         if (totalDurationSec >= MIN_STOP_DURATION_SECONDS) {
           let recentAlerts = []
@@ -614,16 +680,19 @@ onRecordAfterCreateSuccess((e) => {
           ev.set('event_type', 'unexpected_stop')
           ev.set('lat', lat)
           ev.set('lng', lng)
-          ev.set('distance_deviation_meters', currentStopDevMeters)
-          ev.set('stop_duration_seconds', initialDurationSec)
-          ev.set(
-            'notes',
-            `Parada não planejada fora da rota a ${currentStopDevMeters}m do trajeto (>600m) [lote: ${currentRouteBatchKey}].`,
-          )
-          $app.save(ev)
-        } catch (errEv) {
-          console.log('Error creating initial off_route stop episode:', errEv)
-        }
+         ev.set('start_lat', lat)
+         ev.set('start_lng', lng)
+        ev.set('distance_deviation_meters', currentStopDevMeters)
+        ev.set('stop_duration_seconds', initialDurationSec)
+        ev.set(
+          'notes',
+          `Parada não planejada fora da rota a ${currentStopDevMeters}m do trajeto (>600m) [lote: ${currentRouteBatchKey}].`,
+        )
+        $app.save(ev)
+        ensureDeviationNudge(ev, trackingCode)
+      } catch (errEv) {
+        console.log('Error creating initial off_route stop episode:', errEv)
+      }
       }
     }
 
@@ -778,6 +847,7 @@ onRecordAfterCreateSuccess((e) => {
                 `Desvio de rota superior a 600m em andamento (máx +${newMaxDev}m fora do corredor viário, duração do episódio: ${elapsedSec}s) [lote: ${currentRouteBatchKey}]. Advertência de auditoria de trajeto — o km oficial da rota não é alterado.`,
               )
               $app.save(existingDevEpisode)
+              ensureDeviationNudge(existingDevEpisode, trackingCode)
             } catch (errUpDev) {
               console.log('Error updating existing deviation episode:', errUpDev)
             }
@@ -791,6 +861,8 @@ onRecordAfterCreateSuccess((e) => {
               ev.set('event_type', 'route_deviation')
               ev.set('distance_deviation_meters', currentDevMeters)
               ev.set('stop_duration_seconds', 0)
+              ev.set('start_lat', lat)
+              ev.set('start_lng', lng)
               ev.set('lat', lat)
               ev.set('lng', lng)
               ev.set(
@@ -798,6 +870,7 @@ onRecordAfterCreateSuccess((e) => {
                 `Desvio de rota superior a 600m detectado (+${currentDevMeters}m fora do corredor viário após pontos consecutivos) [lote: ${currentRouteBatchKey}]. Advertência de auditoria de trajeto — o km oficial da rota não é alterado.`,
               )
               $app.save(ev)
+             ensureDeviationNudge(ev, trackingCode)
             } catch (errDev) {
               console.log('Error saving deviation event:', errDev)
             }
@@ -964,20 +1037,28 @@ onRecordAfterCreateSuccess((e) => {
                 10,
                 0,
               )
-              for (let ob = 0; ob < openBatchEvs.length; ob++) {
-                const bev = openBatchEvs[ob]
-                const bNotes = bev.getString('notes') || ''
-                if (!bNotes.includes('[fechado')) {
-                  bev.set('notes', `${bNotes} [fechado - lote concluído na base]`)
-                  $app.save(bev)
-                }
+            for (let ob = 0; ob < openBatchEvs.length; ob++) {
+              const bev = openBatchEvs[ob]
+              const bNotes = bev.getString('notes') || ''
+              if (!bNotes.includes('[fechado')) {
+                enrichClosedEpisode(
+                  bev,
+                  nowMs,
+                  '[fechado - lote concluído na base]',
+                  lat,
+                  lng,
+                  openOrdersForBaseAlert.length > 0
+                    ? openOrdersForBaseAlert[0].getString('end_address')
+                    : '',
+                )
               }
-            } catch (errCloseBatchEvs) {
-              console.log(
-                '[on_location_alert] Erro ao fechar episódios de desvio no fechamento de lote:',
-                errCloseBatchEvs,
-              )
             }
+          } catch (errCloseBatchEvs) {
+            console.log(
+              '[on_location_alert] Erro ao fechar episódios de desvio no fechamento de lote:',
+              errCloseBatchEvs,
+            )
+          }
 
             // Liberar status do entregador para 'active'
             try {

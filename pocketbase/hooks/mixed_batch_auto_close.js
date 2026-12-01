@@ -98,13 +98,27 @@ onRecordAfterUpdateSuccess((e) => {
     }
 
     // Fechamento de episodios de desvio abertos do lote (equivalente a
-    // on_route_finished_close_deviation, que nao e acionado por saves internos)
+    // on_route_finished_close_deviation, que nao e acionado por saves internos).
+    // [INTELIGENCIA DE ROTAS - COLETA] Fechamento enriquecido: duracao total,
+    // coordenadas de inicio/fim e macro_reason='nao_sinalizado' quando o
+    // entregador nao sinalizou. Nao altera km, rota ou liberacao de lote.
     try {
       const courierIdDev = stuck.getString('courier_id')
       if (courierIdDev) {
         let filterStr = "courier_id = '" + courierIdDev + "'"
         if (bKey) filterStr += " && notes ~ '" + bKey + "'"
         const openDevEvs = app.findRecordsByFilter('off_route_events', filterStr, '-created', 20, 0)
+        let lastLoc = null
+        try {
+          const lastLocs = app.findRecordsByFilter(
+            'locations',
+            "user_id = '" + courierIdDev + "'",
+            '-created',
+            1,
+            0,
+          )
+          if (lastLocs.length > 0) lastLoc = lastLocs[0]
+        } catch (_) {}
         for (let d = 0; d < openDevEvs.length; d++) {
           const ev = openDevEvs[d]
           const notes = ev.getString('notes') || ''
@@ -113,6 +127,23 @@ onRecordAfterUpdateSuccess((e) => {
               const epStart = new Date(ev.getString('created')).getTime()
               const totalDur = Math.max(1, Math.round((Date.now() - epStart) / 1000))
               ev.set('stop_duration_seconds', totalDur)
+              if (lastLoc) {
+                const endLat = lastLoc.getFloat('lat')
+                const endLng = lastLoc.getFloat('lng')
+                if (endLat && endLng) {
+                  ev.set('lat', endLat)
+                  ev.set('lng', endLng)
+                  const startLat = ev.getFloat('start_lat')
+                  const startLng = ev.getFloat('start_lng')
+                  if (!startLat || !startLng) {
+                    ev.set('start_lat', endLat)
+                    ev.set('start_lng', endLng)
+                  }
+                }
+              }
+              if ((ev.getString('deviation_reason') || '') === '') {
+                ev.set('macro_reason', 'nao_sinalizado')
+              }
               ev.set(
                 'notes',
                 notes + ' [fechado - lote concluido em ' + nowIso.slice(11, 19) + ' UTC]',
@@ -299,12 +330,26 @@ onRecordCreateRequest((e) => {
     }
 
     // Fechamento de episodios de desvio abertos do lote
+    // [INTELIGENCIA DE ROTAS - COLETA] Fechamento enriquecido: duracao total,
+    // coordenadas de inicio/fim e macro_reason='nao_sinalizado' quando o
+    // entregador nao sinalizou. Nao altera km, rota ou liberacao de lote.
     try {
       const courierIdDev = stuck.getString('courier_id')
       if (courierIdDev) {
         let filterStr = "courier_id = '" + courierIdDev + "'"
         if (bKey) filterStr += " && notes ~ '" + bKey + "'"
         const openDevEvs = app.findRecordsByFilter('off_route_events', filterStr, '-created', 20, 0)
+        let lastLoc = null
+        try {
+          const lastLocs = app.findRecordsByFilter(
+            'locations',
+            "user_id = '" + courierIdDev + "'",
+            '-created',
+            1,
+            0,
+          )
+          if (lastLocs.length > 0) lastLoc = lastLocs[0]
+        } catch (_) {}
         for (let d = 0; d < openDevEvs.length; d++) {
           const ev = openDevEvs[d]
           const notes = ev.getString('notes') || ''
@@ -313,6 +358,23 @@ onRecordCreateRequest((e) => {
               const epStart = new Date(ev.getString('created')).getTime()
               const totalDur = Math.max(1, Math.round((Date.now() - epStart) / 1000))
               ev.set('stop_duration_seconds', totalDur)
+              if (lastLoc) {
+                const endLat = lastLoc.getFloat('lat')
+                const endLng = lastLoc.getFloat('lng')
+                if (endLat && endLng) {
+                  ev.set('lat', endLat)
+                  ev.set('lng', endLng)
+                  const startLat = ev.getFloat('start_lat')
+                  const startLng = ev.getFloat('start_lng')
+                  if (!startLat || !startLng) {
+                    ev.set('start_lat', endLat)
+                    ev.set('start_lng', endLng)
+                  }
+                }
+              }
+              if ((ev.getString('deviation_reason') || '') === '') {
+                ev.set('macro_reason', 'nao_sinalizado')
+              }
               ev.set(
                 'notes',
                 notes + ' [fechado - lote concluido em ' + nowIso.slice(11, 19) + ' UTC]',

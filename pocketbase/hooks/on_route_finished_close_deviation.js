@@ -3,6 +3,10 @@
 // QUANDO UMA ROTA É FINALIZADA (route_finished = true), CONSOLIDA E FECHA
 // QUALQUER EPISÓDIO ABERTO DE DESVIO OU PARADA NÃO PLANEJADA PARA O LOTE
 //
+// [INTELIGENCIA DE ROTAS - COLETA] O fechamento agora é enriquecido:
+// duração total, coordenadas de início/fim e macro_reason='nao_sinalizado'
+// quando o entregador não sinalizou o motivo. NÃO altera cálculo de rota,
+// km ou liberação de lote — apenas qualidade de dados de coleta.
 
 onRecordAfterUpdateSuccess((e) => {
   try {
@@ -38,14 +42,48 @@ onRecordAfterUpdateSuccess((e) => {
     )
 
     const nowIso = new Date().toISOString()
+    const closeTimeMs = Date.now()
     for (let i = 0; i < openDevEvs.length; i++) {
       const ev = openDevEvs[i]
       const notes = ev.getString('notes') || ''
       if (!notes.includes('[fechado')) {
         try {
           const epStart = new Date(ev.getString('created')).getTime()
-          const totalDur = Math.max(1, Math.round((Date.now() - epStart) / 1000))
+          const totalDur = Math.max(1, Math.round((closeTimeMs - epStart) / 1000))
           ev.set('stop_duration_seconds', totalDur)
+          // Coordenada final = posição do entregador no fechamento do lote (se existir)
+          try {
+            const lastLocs = appInstance.findRecordsByFilter(
+              'locations',
+              `user_id = '${courierId}'`,
+              '-created',
+              1,
+              0,
+            )
+            if (lastLocs.length > 0) {
+              const endLat = lastLocs[0].getFloat('lat')
+              const endLng = lastLocs[0].getFloat('lng')
+              if (endLat && endLng) {
+                ev.set('lat', endLat)
+                ev.set('lng', endLng)
+                const startLat = ev.getFloat('start_lat')
+                const startLng = ev.getFloat('start_lng')
+                if (!startLat || !startLng) {
+                  ev.set('start_lat', endLat)
+                  ev.set('start_lng', endLng)
+                }
+              }
+            }
+          } catch (errLoc) {
+            console.log(
+              '[on_route_finished_close_deviation] Aviso ao buscar última posição:',
+              errLoc,
+            )
+          }
+          // Macro-reason padrão quando o entregador não sinalizou: base nunca fica ambígua
+          if ((ev.getString('deviation_reason') || '') === '') {
+            ev.set('macro_reason', 'nao_sinalizado')
+          }
           ev.set('notes', `${notes} [fechado - lote concluído em ${nowIso.slice(11, 19)} UTC]`)
           appInstance.save(ev)
         } catch (errSave) {
