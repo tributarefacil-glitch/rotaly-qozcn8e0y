@@ -80,7 +80,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Camera, Gauge } from 'lucide-react'
-import { OffRouteReasonNudgeModal, type MacroReasonKey } from '@/components/OffRouteReasonNudgeModal'
+import {
+  OffRouteReasonNudgeModal,
+  type MacroReasonKey,
+} from '@/components/OffRouteReasonNudgeModal'
 import { toast } from 'sonner'
 import type {
   FuelAdvanceRecord,

@@ -21,9 +21,7 @@ describe('Inteligencia de Rotas: alimentacao (nudge + gravacao do motivo)', () =
 
   const courierApp = read('src/pages/CourierApp.tsx')
   const nudgeModal = read('src/components/OffRouteReasonNudgeModal.tsx')
-  const migration = read(
-    'pocketbase/migrations/0225_off_route_events_courier_can_signal_reason.js',
-  )
+  const migration = read('pocketbase/migrations/0225_off_route_events_courier_can_signal_reason.js')
   const deliveryService = read('src/services/deliveryService.ts')
 
   const MOTIVOS = ['Rua bloqueada', 'Area de risco', 'Alagamento', 'Retorno mais rapido'] as const
@@ -45,7 +43,7 @@ describe('Inteligencia de Rotas: alimentacao (nudge + gravacao do motivo)', () =
   })
 
   it('nudge so abre para episodio do proprio entregador e sem motivo ja informado', () => {
-    expect(courierApp).toContain("ev.courier_id === user?.id")
+    expect(courierApp).toContain('ev.courier_id === user?.id')
     // nao reabre se o episódio ja tem motivo gravado
     expect(courierApp).toContain('deviation_reason')
   })
@@ -54,18 +52,16 @@ describe('Inteligencia de Rotas: alimentacao (nudge + gravacao do motivo)', () =
     // o helper existe no deliveryService
     expect(deliveryService).toContain('updateOffRouteEventReason')
     // CourierApp chama o helper passando o id do usuario logado
-    expect(courierApp).toContain("deliveryService.updateOffRouteEventReason(")
+    expect(courierApp).toContain('deliveryService.updateOffRouteEventReason(')
     expect(courierApp).toContain('actingUserId: user?.id')
     // nao assina como acao automatica do sistema
-    expect(courierApp).not.toContain("system_trigger: true")
+    expect(courierApp).not.toContain('system_trigger: true')
     expect(courierApp).not.toContain("actor_name: 'Sistema'")
   })
 
   it('gravacao nao sobrescreve campos de alimentacao do episodio (integridade)', () => {
     // o payload do helper so carrega os dois campos de motivo
-    const helperMatch = deliveryService.match(
-      /updateOffRouteEventReason[\s\S]{0,900}?\n  \}/,
-    )
+    const helperMatch = deliveryService.match(/updateOffRouteEventReason[\s\S]{0,900}?\n {2}\}/)
     expect(helperMatch).toBeTruthy()
     const helperBody = helperMatch![0]
     expect(helperBody).toContain('deviation_reason')
@@ -84,9 +80,9 @@ describe('Inteligencia de Rotas: alimentacao (nudge + gravacao do motivo)', () =
     expect(migration).toContain('deviation_reason:changed')
     expect(migration).toContain('macro_reason:changed')
     // regras de delete/list/view/create intactas (só update muda)
-    expect(migration).toContain("findCollectionByNameOrId(\"off_route_events\")")
+    expect(migration).toContain('findCollectionByNameOrId("off_route_events")')
     // down restaura a regra anterior (so admin/master)
-    expect(migration).toContain('role = \'master\' || @request.auth.role = \'admin\'')
+    expect(migration).toContain("role = 'master' || @request.auth.role = 'admin'")
   })
 
   it('modal persiste motivo localmente para nao reabrir no mesmo episodio', () => {
@@ -108,9 +104,9 @@ describe('Inteligencia de Rotas: alimentacao (nudge + gravacao do motivo)', () =
     ]) {
       const content = read(planFile)
       // leitura/uso em contexto de PLANEJAMENTO nao existe: so auditoria/exibicao
-      expect(content.includes('optimizeRouteSequence(') && content.includes('off_route_events')).toBe(
-        false,
-      )
+      expect(
+        content.includes('optimizeRouteSequence(') && content.includes('off_route_events'),
+      ).toBe(false)
     }
   })
 })

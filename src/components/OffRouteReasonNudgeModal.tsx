@@ -8,7 +8,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
-export type MacroReasonKey = 'rua_bloqueada' | 'area_de_risco' | 'alagamento' | 'retorno_mais_rapido'
+export type MacroReasonKey =
+  | 'rua_bloqueada'
+  | 'area_de_risco'
+  | 'alagamento'
+  | 'retorno_mais_rapido'
 
 export const OFF_ROUTE_REASON_OPTIONS: Array<{
   key: MacroReasonKey
@@ -18,7 +22,11 @@ export const OFF_ROUTE_REASON_OPTIONS: Array<{
   { key: 'rua_bloqueada', label: 'Rua bloqueada', hint: 'Obstrução, obra ou via fechada' },
   { key: 'area_de_risco', label: 'Área de risco', hint: 'Região perigosa no trajeto' },
   { key: 'alagamento', label: 'Alagamento', hint: 'Enchente ou via alagada' },
-  { key: 'retorno_mais_rapido', label: 'Retorno mais rápido', hint: 'O retorno na via é mais rápido' },
+  {
+    key: 'retorno_mais_rapido',
+    label: 'Retorno mais rápido',
+    hint: 'O retorno na via é mais rápido',
+  },
 ]
 
 const REASON_ICONS: Record<MacroReasonKey, typeof Ban> = {
@@ -69,7 +77,11 @@ export function OffRouteReasonNudgeModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid grid-cols-1 gap-2 py-1" role="group" aria-label="Motivos de ocorrência">
+        <div
+          className="grid grid-cols-1 gap-2 py-1"
+          role="group"
+          aria-label="Motivos de ocorrência"
+        >
           {OFF_ROUTE_REASON_OPTIONS.map((option) => {
             const Icon = REASON_ICONS[option.key]
             const disabled = disabledReasonKeys?.has(option.key) ?? false

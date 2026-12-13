@@ -177,7 +177,14 @@ onRecordAfterCreateSuccess((e) => {
     // grava duração total, distância máxima, coordenadas de início/fim e contexto do lote;
     // quando o entregador não sinalizou o motivo, grava macro_reason='nao_sinalizado'
     // para a base nunca ter vazio ambíguo (humano sinalizou vs. classificação automática).
-    const enrichClosedEpisode = (episode, closeTimeMs, closeTag, endLat, endLng, contextAddress) => {
+    const enrichClosedEpisode = (
+      episode,
+      closeTimeMs,
+      closeTag,
+      endLat,
+      endLng,
+      contextAddress,
+    ) => {
       try {
         const epNotes = episode.getString('notes') || ''
         if (epNotes.includes('[fechado')) return
@@ -521,9 +528,9 @@ onRecordAfterCreateSuccess((e) => {
                 anchorOrder.getString('end_address'),
               )
             } catch (errCloseEp) {
-               console.log(
-                 '[on_location_alert] Erro ao fechar episódio ao voltar à rota:',
-                 errCloseEp,
+              console.log(
+                '[on_location_alert] Erro ao fechar episódio ao voltar à rota:',
+                errCloseEp,
               )
             }
           }
@@ -613,7 +620,7 @@ onRecordAfterCreateSuccess((e) => {
         } catch (errUp) {
           console.log('Error updating existing stop episode:', errUp)
         }
- 
+
         // Se a parada acabou de atingir ou ultrapassar 180s e ainda não alertou nos últimos 15 min, enviar notificação
         if (totalDurationSec >= MIN_STOP_DURATION_SECONDS) {
           let recentAlerts = []
@@ -680,19 +687,19 @@ onRecordAfterCreateSuccess((e) => {
           ev.set('event_type', 'unexpected_stop')
           ev.set('lat', lat)
           ev.set('lng', lng)
-         ev.set('start_lat', lat)
-         ev.set('start_lng', lng)
-        ev.set('distance_deviation_meters', currentStopDevMeters)
-        ev.set('stop_duration_seconds', initialDurationSec)
-        ev.set(
-          'notes',
-          `Parada não planejada fora da rota a ${currentStopDevMeters}m do trajeto (>600m) [lote: ${currentRouteBatchKey}].`,
-        )
-        $app.save(ev)
-        ensureDeviationNudge(ev, trackingCode)
-      } catch (errEv) {
-        console.log('Error creating initial off_route stop episode:', errEv)
-      }
+          ev.set('start_lat', lat)
+          ev.set('start_lng', lng)
+          ev.set('distance_deviation_meters', currentStopDevMeters)
+          ev.set('stop_duration_seconds', initialDurationSec)
+          ev.set(
+            'notes',
+            `Parada não planejada fora da rota a ${currentStopDevMeters}m do trajeto (>600m) [lote: ${currentRouteBatchKey}].`,
+          )
+          $app.save(ev)
+          ensureDeviationNudge(ev, trackingCode)
+        } catch (errEv) {
+          console.log('Error creating initial off_route stop episode:', errEv)
+        }
       }
     }
 
@@ -870,7 +877,7 @@ onRecordAfterCreateSuccess((e) => {
                 `Desvio de rota superior a 600m detectado (+${currentDevMeters}m fora do corredor viário após pontos consecutivos) [lote: ${currentRouteBatchKey}]. Advertência de auditoria de trajeto — o km oficial da rota não é alterado.`,
               )
               $app.save(ev)
-             ensureDeviationNudge(ev, trackingCode)
+              ensureDeviationNudge(ev, trackingCode)
             } catch (errDev) {
               console.log('Error saving deviation event:', errDev)
             }
@@ -1037,28 +1044,28 @@ onRecordAfterCreateSuccess((e) => {
                 10,
                 0,
               )
-            for (let ob = 0; ob < openBatchEvs.length; ob++) {
-              const bev = openBatchEvs[ob]
-              const bNotes = bev.getString('notes') || ''
-              if (!bNotes.includes('[fechado')) {
-                enrichClosedEpisode(
-                  bev,
-                  nowMs,
-                  '[fechado - lote concluído na base]',
-                  lat,
-                  lng,
-                  openOrdersForBaseAlert.length > 0
-                    ? openOrdersForBaseAlert[0].getString('end_address')
-                    : '',
-                )
+              for (let ob = 0; ob < openBatchEvs.length; ob++) {
+                const bev = openBatchEvs[ob]
+                const bNotes = bev.getString('notes') || ''
+                if (!bNotes.includes('[fechado')) {
+                  enrichClosedEpisode(
+                    bev,
+                    nowMs,
+                    '[fechado - lote concluído na base]',
+                    lat,
+                    lng,
+                    openOrdersForBaseAlert.length > 0
+                      ? openOrdersForBaseAlert[0].getString('end_address')
+                      : '',
+                  )
+                }
               }
+            } catch (errCloseBatchEvs) {
+              console.log(
+                '[on_location_alert] Erro ao fechar episódios de desvio no fechamento de lote:',
+                errCloseBatchEvs,
+              )
             }
-          } catch (errCloseBatchEvs) {
-            console.log(
-              '[on_location_alert] Erro ao fechar episódios de desvio no fechamento de lote:',
-              errCloseBatchEvs,
-            )
-          }
 
             // Liberar status do entregador para 'active'
             try {
