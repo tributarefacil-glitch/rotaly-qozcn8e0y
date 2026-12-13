@@ -50,6 +50,7 @@ import { deliveryService } from '@/services/deliveryService'
 import { offlineTelemetryBuffer } from '@/services/offlineTelemetryBuffer'
 import { offlineRouteStorage } from '@/services/offlineRouteStorage'
 import { syncAndValidateRouteCache } from '@/lib/activeRouteHelper'
+import { OFF_ROUTE_NUDGE_ANSWERED_KEY } from '@/components/OffRouteReasonNudgeModal'
 import { buildCourierCustomerMessage, openCustomerWhatsApp } from '@/lib/whatsappTracking'
 import { nativeGpsBridge } from '@/services/nativeGpsBridge'
 import { useAuth } from '@/contexts/AuthContext'
@@ -65,7 +66,7 @@ import {
 } from '@/lib/notificationSound'
 import { ForcedPresenceAlert, ForcedPresenceReason } from '@/components/ForcedPresenceAlert'
 import { shouldDisplayToast } from '@/lib/notificationDedupe'
-import { safeSetLocalStorage } from '@/lib/safeStorage'
+import { safeSetLocalStorage, safeSetItem } from '@/lib/safeStorage'
 import type { NotificationRecord } from '@/types/delivery'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -79,6 +80,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Camera, Gauge } from 'lucide-react'
+import { OffRouteReasonNudgeModal, type MacroReasonKey } from '@/components/OffRouteReasonNudgeModal'
 import { toast } from 'sonner'
 import type {
   FuelAdvanceRecord,
@@ -127,6 +129,10 @@ export default function CourierApp() {
   } | null>(null)
   // Estado de envio das macros de ocorrência de 1 clique (Item O)
   const [isSubmittingMacro, setIsSubmittingMacro] = useState<string | null>(null)
+
+  // Nudge de sinalização de motivo (Inteligência de Rotas — apenas alimentação)
+  const [nudgeEvent, setNudgeEvent] = useState<OffRouteEventRecord | null>(null)
+  const [isSubmittingNudge, setIsSubmittingNudge] = useState(false)
 
   // Disparo de macro de ocorrência de 1 clique (sem emojis, 4 motivos canônicos)
   const handleSendMacroOccurrence = async (
