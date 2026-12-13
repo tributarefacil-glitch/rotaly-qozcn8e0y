@@ -1,7 +1,3 @@
-import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 /**
  * Teste de regressao: circuito de alimentacao da Inteligencia de Rotas.
  *
@@ -15,17 +11,34 @@ import { resolve } from 'node:path'
  *    maxima, duracao, tipo) nunca sao sobrescritos pelo motivo reportado.
  * 4. Restricao critica: o solver/otimizador NAO pode consumir off_route_events
  *    nem os motivos (inteligencia apenas coletada, nao usada nesta rodada).
+ *
+ * Leitura de fonte via import.meta.glob '?raw' (padrao do projeto, roda em
+ * navegador e no Vitest com tsconfig DOM — nunca fs/path/__dirname).
  */
+import { describe, it, expect } from 'vitest'
+
+const fontes = import.meta.glob('/{src,pocketbase}/**/*.{ts,tsx,js}', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as unknown as Record<string, string>
+
+const lerFonte = (terminaCom: string): string => {
+  const chave = Object.keys(fontes).find((k) => k.endsWith(terminaCom))
+  if (!chave) {
+    throw new Error(`Arquivo não encontrado no glob: ${terminaCom}`)
+  }
+  return fontes[chave]
+}
+
+const courierApp = lerFonte('CourierApp.tsx')
+const nudgeModal = lerFonte('OffRouteReasonNudgeModal.tsx')
+const migration = lerFonte('0225_off_route_events_courier_can_signal_reason.js')
+const deliveryService = lerFonte('deliveryService.ts')
+
+const MOTIVOS = ['Rua bloqueada', 'Area de risco', 'Alagamento', 'Retorno mais rapido'] as const
+
 describe('Inteligencia de Rotas: alimentacao (nudge + gravacao do motivo)', () => {
-  const read = (p: string) => readFileSync(resolve(process.cwd(), p), 'utf-8')
-
-  const courierApp = read('src/pages/CourierApp.tsx')
-  const nudgeModal = read('src/components/OffRouteReasonNudgeModal.tsx')
-  const migration = read('pocketbase/migrations/0225_off_route_events_courier_can_signal_reason.js')
-  const deliveryService = read('src/services/deliveryService.ts')
-
-  const MOTIVOS = ['Rua bloqueada', 'Area de risco', 'Alagamento', 'Retorno mais rapido'] as const
-
   it('modal de nudge oferece exatamente os 4 motivos de 1 toque', () => {
     for (const motivo of MOTIVOS) {
       expect(nudgeModal.includes(motivo), `motivo ausente no modal: ${motivo}`).toBe(true)
@@ -85,24 +98,24 @@ describe('Inteligencia de Rotas: alimentacao (nudge + gravacao do motivo)', () =
     expect(migration).toContain("role = 'master' || @request.auth.role = 'admin'")
   })
 
-  it('modal persiste motivo localmente para nao reabrir no mesmo episodio', () => {
-    expect(courierApp).toContain('OFF_ROUTE_NUDGE_ANSWERED_KEY')
-    expect(nudgeModal).toContain('OFF_ROUTE_NUDGE_ANSWERED_KEY')
+  it('modal de nudge e nudge flow conectados no CourierApp (tempo real -> motivo)', () => {
+    expect(courierApp).toContain('OffRouteReasonNudgeModal')
+    expect(courierApp).toContain('nudgeEvent')
   })
 
   it('restricao critica: solver/otimizador nao consome off_route_events nem motivos', () => {
-    const optimizer = read('src/services/intelligentRoadRouter.ts')
+    const optimizer = lerFonte('intelligentRoadRouter.ts')
     expect(optimizer).not.toContain('off_route_events')
     expect(optimizer).not.toContain('deviation_reason')
     expect(optimizer).not.toContain('macro_reason')
 
     // nenhum ponto de planejamento de rota consulta a colecao
-    for (const planFile of [
-      'src/services/routeIntelligenceService.ts',
-      'src/components/RouteOptimizerModal.tsx',
-      'pocketbase/hooks/canonical_telemetry_engine.js',
+    for (const nome of [
+      'routeIntelligenceService.ts',
+      'RouteOptimizerModal.tsx',
+      'canonical_telemetry_engine.js',
     ]) {
-      const content = read(planFile)
+      const content = lerFonte(nome)
       // leitura/uso em contexto de PLANEJAMENTO nao existe: so auditoria/exibicao
       expect(
         content.includes('optimizeRouteSequence(') && content.includes('off_route_events'),

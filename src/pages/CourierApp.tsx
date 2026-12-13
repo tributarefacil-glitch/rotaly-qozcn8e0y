@@ -50,7 +50,10 @@ import { deliveryService } from '@/services/deliveryService'
 import { offlineTelemetryBuffer } from '@/services/offlineTelemetryBuffer'
 import { offlineRouteStorage } from '@/services/offlineRouteStorage'
 import { syncAndValidateRouteCache } from '@/lib/activeRouteHelper'
-import { OFF_ROUTE_NUDGE_ANSWERED_KEY } from '@/components/OffRouteReasonNudgeModal'
+import {
+  OffRouteReasonNudgeModal,
+  type MacroReasonKey,
+} from '@/components/OffRouteReasonNudgeModal'
 import { buildCourierCustomerMessage, openCustomerWhatsApp } from '@/lib/whatsappTracking'
 import { nativeGpsBridge } from '@/services/nativeGpsBridge'
 import { useAuth } from '@/contexts/AuthContext'
@@ -80,10 +83,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Camera, Gauge } from 'lucide-react'
-import {
-  OffRouteReasonNudgeModal,
-  type MacroReasonKey,
-} from '@/components/OffRouteReasonNudgeModal'
 import { toast } from 'sonner'
 import type {
   FuelAdvanceRecord,

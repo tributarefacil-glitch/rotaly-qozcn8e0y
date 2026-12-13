@@ -110,6 +110,7 @@ import {
   calcDistanceMeters,
 } from '@/services/intelligentRoadRouter'
 import { isSuspectPin } from '@/lib/geo'
+import { auditPinsForStops, type PinAuditStop, type SuspectPinFinding } from '@/lib/pinAudit'
 import { toast } from 'sonner'
 
 interface RouteOptimizerModalProps {
@@ -290,6 +291,18 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
     distanceKm: number
     baseName: string
     baseAddress: string
+  } | null>(null)
+
+  // Auditoria de pin na LIBERAÇÃO do lote (regra do dono, caso Roberta):
+  // perna viária > 2,5x a linha reta (piso 800 m) = pin suspeito, alerta obrigatório
+  // com confirmação explícita antes de liberar (nunca silêncio, nunca bloqueio duro).
+  const [pinAuditAlertOpen, setPinAuditAlertOpen] = useState(false)
+  const [pinAuditFindings, setPinAuditFindings] = useState<
+    Array<SuspectPinFinding & { courierName: string }>
+  >([])
+  const [pinAuditContext, setPinAuditContext] = useState<{
+    releaseDirectly: boolean
+    courierNames: string[]
   } | null>(null)
 
   // Map state
@@ -2754,6 +2767,124 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
             )
           return
         }
+      }
+    }
+
+    // AUDITORIA DE PIN NA LIBERAÇÃO DO LOTE (regra do dono, caso Roberta, 01/12):
+    // Para cada perna do lote, comparar km viário planejado com a distância em linha reta
+    // entre pontos consecutivos (base -> parada 1 -> parada 2...). Perna > 2,5x a direta
+    // (piso 800 m) = pin suspeito -> alerta OBRIGATÓRIO com confirmação explícita do
+    // usuário antes de liberar (nunca silêncio). Sem suspeito: libera direto, sem atrito.
+    {
+      const allFindings: Array<SuspectPinFinding & { courierName: string }> = []
+      const courierNamesWithSuspect: string[] = []
+      const auditUser = user?.id ? user : null
+
+      for (const plan of optimizationResult.courierPlans) {
+        if (plan.stops.length === 0) continue
+
+        const auditStops: PinAuditStop[] = plan.stops.map((stop) => {
+          const ord = plan.orders.find((o) => o.id === stop.id)
+          const cust =
+            localCustomers.find((c) => c.id === ord?.customer_id) || ord?.expand?.customer_id
+          const customerName = stop.customer_name || cust?.name || 'Cliente'
+
+          // Mesma resolução de pin da guarda anterior (parada -> pedido -> cliente)
+          let resolvedLat = typeof stop.lat === 'number' && !isNaN(stop.lat) ? stop.lat : null
+          let resolvedLng = typeof stop.lng === 'number' && !isNaN(stop.lng) ? stop.lng : null
+          if (resolvedLat === null || resolvedLng === null) {
+            const cleanDest = ord
+              ? MapDataService.getOrderDestination({
+                  ...ord,
+                  expand: {
+                    ...ord.expand,
+                    customer_id: cust || ord.expand?.customer_id,
+                  },
+                })
+              : null
+            if (cleanDest) {
+              resolvedLat = cleanDest.lat
+              resolvedLng = cleanDest.lng
+            } else {
+              resolvedLat = cust?.lat ?? null
+              resolvedLng = cust?.lng ?? null
+            }
+          }
+
+          return {
+            id: stop.id,
+            name: customerName,
+            tracking_code: stop.tracking_code,
+            lat: resolvedLat,
+            lng: resolvedLng,
+            plannedRoadMeters: stop.step_distance_meters || 0,
+          }
+        })
+
+        const origin =
+          plan.start_base &&
+          typeof plan.start_base.lat === 'number' &&
+          typeof plan.start_base.lng === 'number'
+            ? { lat: plan.start_base.lat, lng: plan.start_base.lng }
+            : { lat: resolvedStartEntity.lat, lng: resolvedStartEntity.lng }
+
+        const planResult = auditPinsForStops(origin, auditStops)
+        if (planResult.hasSuspect) {
+          for (const finding of planResult.findings) {
+            allFindings.push({ ...finding, courierName: plan.courier.name })
+          }
+          courierNamesWithSuspect.push(plan.courier.name)
+        }
+      }
+
+      if (allFindings.length > 0) {
+        // Trilha de auditoria (padrão do bloco anterior): sinalização registrada por parada
+        for (const finding of allFindings) {
+          const auditOrder = optimizationResult.courierPlans
+            .flatMap((p) => p.orders)
+            .find((o) => o.id === finding.id)
+          const auditCourier = optimizationResult.courierPlans.find((p) =>
+            p.orders.some((o) => o.id === finding.id),
+          )
+          deliveryService
+            .logAuditTrail({
+              action: 'suspect_pin_detected',
+              user_id: auditUser?.id || '',
+              actor_name: auditUser ? undefined : 'Sistema',
+              collection: 'orders',
+              record_id: finding.id,
+              field: 'pin_audit',
+              old_value: '',
+              new_value: `planned_km=${finding.plannedKm};direct_km=${finding.directKm};factor=${finding.roadFactor}`,
+              courier_id: auditCourier?.courier.id,
+              metadata: {
+                ...(auditUser ? {} : { system_trigger: true }),
+                customer_name: finding.name,
+                order_id: finding.id,
+                tracking_code: finding.tracking_code,
+                courier_name: finding.courierName,
+                planned_km: finding.plannedKm,
+                direct_km: finding.directKm,
+                road_factor: finding.roadFactor,
+                reason:
+                  'Pin suspeito na liberação do lote: km viário > 2,5x a linha reta (piso 800 m)',
+              },
+            })
+            .catch((err) =>
+              console.warn(
+                '[RouteOptimizerModal] Erro ao gravar audit_trail de pin suspeito (pinAudit):',
+                err,
+              ),
+            )
+        }
+
+        setPinAuditFindings(allFindings)
+        setPinAuditContext({
+          releaseDirectly,
+          courierNames: courierNamesWithSuspect,
+        })
+        setPinAuditAlertOpen(true)
+        return
       }
     }
 
@@ -6640,6 +6771,81 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
               className="w-full sm:w-auto bg-rose-600 hover:bg-rose-700 text-white"
             >
               Continuar Mesmo Assim
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* AlertDialog: Pin suspeito na LIBERAÇÃO (auditoria de pin, caso Roberta — regra do dono) */}
+      <AlertDialog
+        open={pinAuditAlertOpen}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) {
+            setPinAuditAlertOpen(false)
+            setPinAuditFindings([])
+            setPinAuditContext(null)
+          }
+        }}
+      >
+        <AlertDialogContent className="max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="h-5 w-5 shrink-0" />
+              Pin suspeito na rota: confirme antes de liberar
+            </AlertDialogTitle>
+            <AlertDialogDescription className="space-y-2 pt-2 text-slate-700 dark:text-slate-300 text-xs">
+              <p>
+                O km viário planejado de <strong>{pinAuditFindings.length}</strong> entrega(s) está
+                muito acima da distância em linha reta (mais de 2,5x, piso de 800 m). Isso quase
+                sempre significa <strong>pin desatualizado ou geocodificação errada</strong> — o
+                entregador pode navegar para longe do endereço real (caso Roberta, 01/12).
+              </p>
+              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200 space-y-1 max-h-56 overflow-y-auto">
+                {pinAuditFindings.map((f) => (
+                  <div
+                    key={`${f.courierName}-${f.id}`}
+                    className="text-[11px] leading-relaxed border-b border-amber-200/70 dark:border-amber-900/50 pb-1 mb-1 last:border-0 last:pb-0 last:mb-0"
+                  >
+                    <p className="font-semibold">
+                      {f.name} ({f.courierName})
+                    </p>
+                    <p>
+                      KM viário planejado: <strong>{f.plannedKm} km</strong> — linha reta:{' '}
+                      <strong>{f.directKm} km</strong> (fator {f.roadFactor}x)
+                    </p>
+                    {f.tracking_code && <p className="opacity-80">Rastreio: {f.tracking_code}</p>}
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Calibre o pin no mapa do cliente (opção recomendada) ou assuma o risco e libere
+                mesmo assim — a liberação só acontece com a sua confirmação explícita.
+              </p>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="flex-col sm:flex-row gap-2">
+            <AlertDialogCancel
+              onClick={() => {
+                setPinAuditAlertOpen(false)
+                setPinAuditFindings([])
+                setPinAuditContext(null)
+              }}
+              className="w-full sm:w-auto text-xs"
+            >
+              Voltar e Corrigir Pin
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const ctx = pinAuditContext
+                setPinAuditAlertOpen(false)
+                setPinAuditFindings([])
+                setPinAuditContext(null)
+                // Confirmação EXPLÍCITA do usuário: libera mesmo com o(s) pin(s) suspeito(s)
+                void handleApplyDistribution(ctx?.releaseDirectly ?? false)
+              }}
+              className="w-full sm:w-auto bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+            >
+              Liberar Mesmo Assim (assumo o risco)
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
