@@ -69,4 +69,44 @@ describe('plug pinAudit na liberação de lote (RouteOptimizerModal)', () => {
     // nenhum toast/alerta incondicional de pin no caminho feliz
     expect(MODAL).not.toContain("toast.info('Pin")
   })
+
+  it('REGRESSÃO 0.0.636: clique em Liberar Mesmo Assim EXECUTA a liberação (não reabre o diálogo)', () => {
+    // O botão de confirmação marca o flag de confirmação ANTES de chamar a liberação
+    expect(MODAL).toContain('pinAuditConfirmedRef.current = true')
+    expect(MODAL).toContain('void handleApplyDistribution(ctx?.releaseDirectly ?? false)')
+    // A guarda na RE-ENTRADA (clique de confirmação) dá passagem: consome o flag e
+    // NÃO re-audita (o handler re-auditando reabria o diálogo em loop = sistema parado)
+    const flagIdx = MODAL.indexOf('if (pinAuditConfirmedRef.current) {')
+    const guardMarkerIdx = MODAL.indexOf('AUDITORIA DE PIN NA LIBERAÇÃO DO LOTE')
+    const elseAuditIdx = MODAL.indexOf('const allFindings: Array<SuspectPinFinding')
+    // a auditoria (else) fica DEPOIS do comentário da guarda, que fica antes do if do flag
+    expect(guardMarkerIdx).toBeGreaterThan(0)
+    expect(flagIdx).toBeGreaterThan(guardMarkerIdx)
+    expect(flagIdx).toBeGreaterThan(0)
+    expect(elseAuditIdx).toBeGreaterThan(flagIdx)
+    expect(elseAuditIdx).toBeGreaterThan(MODAL.indexOf('pinAuditConfirmedRef.current = false'))
+    // o flag é consumido na re-entrada e a auditoria só roda no else (primeira passagem)
+    const consumeToAudit = MODAL.slice(
+      MODAL.indexOf('pinAuditConfirmedRef.current = false'),
+      elseAuditIdx,
+    )
+    expect(consumeToAudit).toContain('} else {')
+    // flag declarado como ref (sobrevive ao clique dentro do handler async)
+    expect(MODAL).toContain('const pinAuditConfirmedRef = useRef(false)')
+    // erro na liberação confirmada é registrado, nunca engolido em silêncio
+    expect(MODAL).toContain('Falha ao liberar lote (pin suspeito confirmado)')
+  })
+
+  it('REGRESSÃO 0.0.636: Voltar e Corrigir Pin NÃO marca confirmação (volta sem liberar)', () => {
+    const cancelIdx = MODAL.indexOf('Voltar e Corrigir Pin')
+    const nextActionIdx = MODAL.indexOf('Liberar Mesmo Assim (assumo o risco)')
+    expect(cancelIdx).toBeGreaterThan(0)
+    expect(nextActionIdx).toBeGreaterThan(cancelIdx)
+    // entre o cancelar e o confirmar não há marcação de flag nem chamada de liberação
+    const between = MODAL.slice(cancelIdx, nextActionIdx)
+    expect(between).not.toContain('pinAuditConfirmedRef.current = true')
+    expect(between).not.toContain('handleApplyDistribution(')
+    // cancelar apenas limpa o estado do alerta
+    expect(between).toContain('setPinAuditAlertOpen(false)')
+  })
 })

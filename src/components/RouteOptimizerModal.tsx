@@ -304,6 +304,10 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
     releaseDirectly: boolean
     courierNames: string[]
   } | null>(null)
+  // Confirmação explícita de "Liberar Mesmo Assim": o handleApplyDistribution roda
+  // de novo após o clique e a guarda de pin suspeito NÃO pode reabrir o diálogo
+  // (senão a liberação fica travada em loop — sistema parado, bug 0.0.636).
+  const pinAuditConfirmedRef = useRef(false)
 
   // Map state
   const mapContainerRef = useRef<HTMLDivElement>(null)
@@ -2775,7 +2779,14 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
     // entre pontos consecutivos (base -> parada 1 -> parada 2...). Perna > 2,5x a direta
     // (piso 800 m) = pin suspeito -> alerta OBRIGATÓRIO com confirmação explícita do
     // usuário antes de liberar (nunca silêncio). Sem suspeito: libera direto, sem atrito.
-    {
+    //
+    // Caminho do botão "Liberar Mesmo Assim (assumo o risco)": o clique marca
+    // pinAuditConfirmedRef.current = true antes de chamar handleApplyDistribution.
+    // Na re-entrada, a guarda dá passagem (consome o flag) e o fluxo segue igual ao
+    // caminho feliz — NUNCA reabre o diálogo nem re-audita (liberação travada).
+    if (pinAuditConfirmedRef.current) {
+      pinAuditConfirmedRef.current = false
+    } else {
       const allFindings: Array<SuspectPinFinding & { courierName: string }> = []
       const courierNamesWithSuspect: string[] = []
       const auditUser = user?.id ? user : null
@@ -2886,7 +2897,7 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
         setPinAuditAlertOpen(true)
         return
       }
-    }
+    } // fim do else da guarda: com confirmação explícita, segue direto para gravar
 
     // TRAVA NA MONTAGEM/DISTRIBUIÇÃO:
     // Bloquear lote com:
@@ -6840,8 +6851,17 @@ export const RouteOptimizerModal: React.FC<RouteOptimizerModalProps> = ({
                 setPinAuditAlertOpen(false)
                 setPinAuditFindings([])
                 setPinAuditContext(null)
-                // Confirmação EXPLÍCITA do usuário: libera mesmo com o(s) pin(s) suspeito(s)
-                void handleApplyDistribution(ctx?.releaseDirectly ?? false)
+                // Confirmação EXPLÍCITA do usuário: marca o flag ANTES de chamar a
+                // liberação para que a guarda de pin dê passagem nesta re-entrada
+                // (bug 0.0.636: sem isso o handler re-auditava e reabria o diálogo,
+                // travando o vendedor sem conseguir liberar o lote).
+                pinAuditConfirmedRef.current = true
+                void handleApplyDistribution(ctx?.releaseDirectly ?? false).catch((err) => {
+                  console.error(
+                    '[RouteOptimizerModal] Falha ao liberar lote (pin suspeito confirmado):',
+                    err,
+                  )
+                })
               }}
               className="w-full sm:w-auto bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
             >
