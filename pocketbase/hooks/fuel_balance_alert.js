@@ -8,7 +8,12 @@
  *   filtrar por courier_id, dedup 1x por route_batch_key, usar km_oficial viário auditado
  *   (fallback km_viario_total se km_oficial vazio/zerado; GPS apenas auditoria).
  * - PROIBIDO: km_gps_total cru somado, km de desvio, orders como fonte de km.
- * - Gasto = km oficial ÷ taxa de consumo do veículo em app_settings (moto 30 km/L) × preço do litro (R$ 6,49).
+ * - Gasto = km pagamento do motor canônico (FONTE DA VERDADE:
+ *   src/services/canonicalCourierTotalsService.ts) ÷ taxa de consumo do veículo em
+ *   app_settings (moto 30 km/L) × preço do litro (R$ 6,49).
+ * - Desconto canônico (decisão 12/2026): piso imutável de 5% (fator 0,95) sobre o km oficial
+ *   para lotes pós-cutoff 26/10; desconto manual mensal (app_settings.extra.fuel_discount_monthly)
+ *   só pode AUMENTAR acima do piso, nunca diminuir. Lotes pré-cutoff não são alterados.
  * - Bicicleta = custo zero (fuel_cost = 0, gasto = 0).
  * - Média diária = gasto canônico ÷ dias civis efetivamente trabalhados.
  * - Sugestão de recarga = max(0, média − consumo do período), máx 1 e-mail/dia como já existe.
@@ -22,6 +27,24 @@
 
 // 1. Cron Job Diário (08:00 AM) para verificação preventiva de saldo de combustível.
 cronAdd('daily_fuel_balance_check', '0 8 * * *', () => {
+  // ===== ESPELHO DO MOTOR CANÔNICO =====
+  // FONTE DA VERDADE: src/services/canonicalCourierTotalsService.ts
+  // FUEL_PAYMENT_DISCOUNT_CUTOFF_DATE = '2026-10-26'; FUEL_PAYMENT_MIN_DISCOUNT_PCT = 5;
+  // FUEL_PAYMENT_FACTOR = 0,95. Desconto manual mensal (app_settings.extra.fuel_discount_monthly,
+  // gravado por kmAuditEngineService.setManualFuelDiscountPct) só pode AUMENTAR acima do piso.
+  var FUEL_PAYMENT_CUTOFF_TS = new Date('2026-10-26T00:00:00-03:00').getTime()
+  var FUEL_PAYMENT_MIN_DISCOUNT_PCT = 5
+
+  function computeFuelDiscountFactor(settings) {
+    var manualPct = Number(settings && settings.manualDiscountPct) || 0
+    var pct = manualPct < FUEL_PAYMENT_MIN_DISCOUNT_PCT ? FUEL_PAYMENT_MIN_DISCOUNT_PCT : manualPct
+    return 1 - pct / 100
+  }
+
+  function isBatchPostFuelCutoff(ts) {
+    return ts >= FUEL_PAYMENT_CUTOFF_TS
+  }
+
   function formatCurrency(val) {
     var n = Number(val) || 0
     return 'R$ ' + n.toFixed(2).replace('.', ',')
@@ -154,6 +177,19 @@ cronAdd('daily_fuel_balance_check', '0 8 * * *', () => {
             var rawThreshold = Number(extraData.fuel_alert_threshold_pct)
             if (!isNaN(rawThreshold) && rawThreshold > 0 && rawThreshold <= 100) {
               s.alertThresholdPct = rawThreshold
+            }
+
+            // Desconto manual mensal (espelho de kmAuditEngineService.setManualFuelDiscountPct):
+            // app_settings.extra.fuel_discount_monthly['YYYY-MM']. O piso de 5% é aplicado
+            // em computeFuelDiscountFactor; valor menor que 5 é elevado ao piso.
+            var monthlyMap = extraData.fuel_discount_monthly
+            if (monthlyMap && typeof monthlyMap === 'object') {
+              var discParts = getBrazilParts(new Date())
+              var discMonthKey = discParts.year + '-' + String(discParts.month).padStart(2, '0')
+              var rawPct = Number(monthlyMap[discMonthKey])
+              if (!isNaN(rawPct) && rawPct > 0) {
+                s.manualDiscountPct = rawPct
+              }
             }
           }
         } catch (_) {}
@@ -481,19 +517,28 @@ cronAdd('daily_fuel_balance_check', '0 8 * * *', () => {
         }
       }
 
-      // KM pós-corte derivado EXCLUSIVAMENTE de route_batch_telemetry
+      // KM pós-corte derivado EXCLUSIVAMENTE de route_batch_telemetry, com o desconto
+      // canônico do motor (espelho de canonicalCourierTotalsService.ts): lotes pós-cutoff
+      // 26/10 pagam kmOficial × fator (piso 5% / manual mensal maior); pré-cutoff integral.
+      var fuelDiscountFactor = computeFuelDiscountFactor(fuelSettings)
+      var postCutoffKmPagamento = 0
       for (var bi = 0; bi < canonicalBatches.length; bi++) {
         var bItem = canonicalBatches[bi]
         var isPostCutoff = !hasCutoff || bItem.timestamp >= cutoffTs
         if (isPostCutoff) {
           postCutoffKm += bItem.kmOficial
+          postCutoffKmPagamento += isBatchPostFuelCutoff(bItem.timestamp)
+            ? bItem.kmOficial * fuelDiscountFactor
+            : bItem.kmOficial
         }
       }
 
-      // Gasto = km oficial ÷ taxa de consumo do veículo em app_settings × preço do litro
+      // Gasto = km pagamento ÷ taxa de consumo × preço (idêntico ao painel: combustivel_pagamento)
       var postCutoffSpent = 0
       if (!vParams.isBike && consumptionKml > 0) {
-        postCutoffSpent = Number(((postCutoffKm / consumptionKml) * pricePerLiter).toFixed(2))
+        postCutoffSpent = Number(
+          ((postCutoffKmPagamento / consumptionKml) * pricePerLiter).toFixed(2),
+        )
       }
 
       // Saldo = saldo de abertura + adiantamentos pós-corte − gasto canônico pós-corte
@@ -505,11 +550,13 @@ cronAdd('daily_fuel_balance_check', '0 8 * * *', () => {
       // 4. FRENTE 2: Média diária = gasto canônico ÷ dias civis efetivamente trabalhados
       // Janela deslizante de 30 dias a partir de route_batch_telemetry
       var workedDaysSet = {}
-      var spent30dKm = 0
+      var spent30dKmPagamento = 0
       for (var b30 = 0; b30 < canonicalBatches.length; b30++) {
         var cb = canonicalBatches[b30]
         if (cb.timestamp >= window30dStartTs) {
-          spent30dKm += cb.kmOficial
+          spent30dKmPagamento += isBatchPostFuelCutoff(cb.timestamp)
+            ? cb.kmOficial * fuelDiscountFactor
+            : cb.kmOficial
           if (cb.civilDay && cb.kmOficial > 0) {
             workedDaysSet[cb.civilDay] = true
           }
@@ -518,7 +565,7 @@ cronAdd('daily_fuel_balance_check', '0 8 * * *', () => {
 
       var spent30d = 0
       if (!vParams.isBike && consumptionKml > 0) {
-        spent30d = Number(((spent30dKm / consumptionKml) * pricePerLiter).toFixed(2))
+        spent30d = Number(((spent30dKmPagamento / consumptionKml) * pricePerLiter).toFixed(2))
       }
 
       var workedDaysCount = Object.keys(workedDaysSet).length
@@ -756,6 +803,24 @@ cronAdd('daily_fuel_balance_check', '0 8 * * *', () => {
 // 2. Endpoint HTTP administrativo para acionamento sob demanda por administradores.
 // POST /backend/v1/fuel-balance/check-now
 routerAdd('POST', '/backend/v1/fuel-balance/check-now', (c) => {
+  // ===== ESPELHO DO MOTOR CANÔNICO =====
+  // FONTE DA VERDADE: src/services/canonicalCourierTotalsService.ts
+  // FUEL_PAYMENT_DISCOUNT_CUTOFF_DATE = '2026-10-26'; FUEL_PAYMENT_MIN_DISCOUNT_PCT = 5;
+  // FUEL_PAYMENT_FACTOR = 0,95. Desconto manual mensal (app_settings.extra.fuel_discount_monthly,
+  // gravado por kmAuditEngineService.setManualFuelDiscountPct) só pode AUMENTAR acima do piso.
+  var FUEL_PAYMENT_CUTOFF_TS = new Date('2026-10-26T00:00:00-03:00').getTime()
+  var FUEL_PAYMENT_MIN_DISCOUNT_PCT = 5
+
+  function computeFuelDiscountFactor(settings) {
+    var manualPct = Number(settings && settings.manualDiscountPct) || 0
+    var pct = manualPct < FUEL_PAYMENT_MIN_DISCOUNT_PCT ? FUEL_PAYMENT_MIN_DISCOUNT_PCT : manualPct
+    return 1 - pct / 100
+  }
+
+  function isBatchPostFuelCutoff(ts) {
+    return ts >= FUEL_PAYMENT_CUTOFF_TS
+  }
+
   function formatCurrency(val) {
     var n = Number(val) || 0
     return 'R$ ' + n.toFixed(2).replace('.', ',')
@@ -888,6 +953,19 @@ routerAdd('POST', '/backend/v1/fuel-balance/check-now', (c) => {
             var rawThreshold = Number(extraData.fuel_alert_threshold_pct)
             if (!isNaN(rawThreshold) && rawThreshold > 0 && rawThreshold <= 100) {
               s.alertThresholdPct = rawThreshold
+            }
+
+            // Desconto manual mensal (espelho de kmAuditEngineService.setManualFuelDiscountPct):
+            // app_settings.extra.fuel_discount_monthly['YYYY-MM']. O piso de 5% é aplicado
+            // em computeFuelDiscountFactor; valor menor que 5 é elevado ao piso.
+            var monthlyMap = extraData.fuel_discount_monthly
+            if (monthlyMap && typeof monthlyMap === 'object') {
+              var discParts = getBrazilParts(new Date())
+              var discMonthKey = discParts.year + '-' + String(discParts.month).padStart(2, '0')
+              var rawPct = Number(monthlyMap[discMonthKey])
+              if (!isNaN(rawPct) && rawPct > 0) {
+                s.manualDiscountPct = rawPct
+              }
             }
           }
         } catch (_) {}
@@ -1193,17 +1271,28 @@ routerAdd('POST', '/backend/v1/fuel-balance/check-now', (c) => {
         }
       }
 
+      // Desconto canônico do motor (espelho de canonicalCourierTotalsService.ts): lotes
+      // pós-cutoff 26/10 pagam kmOficial × fator (piso 5% / manual mensal maior);
+      // pré-cutoff integral (histórico não é alterado).
+      var fuelDiscountFactor = computeFuelDiscountFactor(fuelSettings)
+      var postCutoffKmPagamento = 0
       for (var bi = 0; bi < canonicalBatches.length; bi++) {
         var bItem = canonicalBatches[bi]
         var isPostCutoff = !hasCutoff || bItem.timestamp >= cutoffTs
         if (isPostCutoff) {
           postCutoffKm += bItem.kmOficial
+          postCutoffKmPagamento += isBatchPostFuelCutoff(bItem.timestamp)
+            ? bItem.kmOficial * fuelDiscountFactor
+            : bItem.kmOficial
         }
       }
 
+      // Gasto = km pagamento ÷ taxa de consumo × preço (idêntico ao painel: combustivel_pagamento)
       var postCutoffSpent = 0
       if (!vParams.isBike && consumptionKml > 0) {
-        postCutoffSpent = Number(((postCutoffKm / consumptionKml) * pricePerLiter).toFixed(2))
+        postCutoffSpent = Number(
+          ((postCutoffKmPagamento / consumptionKml) * pricePerLiter).toFixed(2),
+        )
       }
 
       var currentBalance = Number(
@@ -1213,20 +1302,23 @@ routerAdd('POST', '/backend/v1/fuel-balance/check-now', (c) => {
 
       // FRENTE 2: Média diária = gasto canônico ÷ dias civis efetivamente trabalhados
       var workedDaysSet = {}
-      var spent30dKm = 0
+      var spent30dKmPagamento = 0
+      var fuelDiscountFactor30d = computeFuelDiscountFactor(fuelSettings)
       for (var b30 = 0; b30 < canonicalBatches.length; b30++) {
         var cb = canonicalBatches[b30]
         if (cb.timestamp >= window30dStartTs) {
-          spent30dKm += cb.kmOficial
           if (cb.civilDay && cb.kmOficial > 0) {
             workedDaysSet[cb.civilDay] = true
           }
+          spent30dKmPagamento += isBatchPostFuelCutoff(cb.timestamp)
+            ? cb.kmOficial * fuelDiscountFactor30d
+            : cb.kmOficial
         }
       }
 
       var spent30d = 0
       if (!vParams.isBike && consumptionKml > 0) {
-        spent30d = Number(((spent30dKm / consumptionKml) * pricePerLiter).toFixed(2))
+        spent30d = Number(((spent30dKmPagamento / consumptionKml) * pricePerLiter).toFixed(2))
       }
 
       var workedDaysCount = Object.keys(workedDaysSet).length
