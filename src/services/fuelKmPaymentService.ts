@@ -7,8 +7,9 @@
  * 1. Base de pagamento é SEMPRE o KM VIÁRIO oficial (decisão 20/10).
  * 2. Deduplicação estrita por route_batch_key (agrupa por lote, volta à base 1x).
  * 3. Prioridade canônica para km_viario_total da telemetria de lote ou max(total_route_with_return_km).
- * 4. Desconto de combustível (padrão 15% / fator 0,85 para pós-corte 26/10),
- *    ajustável reativamente por mês (0%, 5%, 10%, 15%) via app_settings + localStorage.
+ * 4. Desconto de combustível (decisão 12/2026): FIXO e AUTOMÁTICO de 5% (fator 0,95)
+ *    sobre o km oficial para lotes pós-corte 26/10. O desconto manual mensal
+ *    (app_settings) só pode AUMENTAR acima do piso de 5%, nunca diminuir.
  * 5. Bicicleta: isento de km e combustível (R$ 0,00).
  * 6. Moto: consumo app_settings (padrão 30 km/L) e preço app_settings (padrão R$ 6,39).
  *
@@ -19,7 +20,10 @@
  */
 
 import { AppSettingsRecord, OrderRecord, UserRecord } from '@/types/delivery'
-import { isPostFuelPaymentCutoff } from '@/services/canonicalCourierTotalsService'
+import {
+  isPostFuelPaymentCutoff,
+  resolveFuelDiscountPct,
+} from '@/services/canonicalCourierTotalsService'
 import { deriveRouteBatchKey } from '@/lib/routeBatchHelper'
 import { isCurrentMonthInTz, isSameDayInTz } from '@/lib/operationalWindow'
 import { resolveFuelParams } from '@/lib/fuelDefaults'
@@ -132,7 +136,7 @@ export function calculateFuelKmPayment(params: CalculateFuelKmPaymentParams): Fu
       combustivelViarioOficial: 0,
       descontoKm: 0,
       descontoCombustivel: 0,
-      appliedDiscountPct: manualDiscountPct ?? 15,
+      appliedDiscountPct: resolveFuelDiscountPct(manualDiscountPct),
       isBicycle: true,
       deliveriesCount: (orders || explicitBatchInputs || []).length,
       batchesCount: 0,
@@ -193,7 +197,8 @@ export function calculateFuelKmPayment(params: CalculateFuelKmPaymentParams): Fu
     batchMap.set(bKey, list)
   })
 
-  const effectiveDiscountPct = typeof manualDiscountPct === 'number' ? manualDiscountPct : 15
+  // Piso imutável de 5%: configuração menor é elevada a 5%; maior é respeitada.
+  const effectiveDiscountPct = resolveFuelDiscountPct(manualDiscountPct)
   const discountFactor = Math.max(0, 1 - effectiveDiscountPct / 100)
 
   let roadKmTotal = 0

@@ -20,14 +20,28 @@ import { groupOrdersByRouteBatch } from '@/lib/routeBatchHelper'
 
 /**
  * Data de corte canônica da decisão de 26/10:
- * "KM Pagamento de Combustível com DESCONTO DE 15% sobre o km viário".
- * Data de corte: pedidos/rotas a partir de 26/10 00:00 Brasília (03:00 UTC / janela operacional a partir de 26/10).
- * Pedidos criados antes desse corte mantêm km_pagamento = km viário sem desconto.
+ * "KM Pagamento de Combustível com DESCONTO sobre o km viário".
+ * DECISÃO DO DONO (12/2026): desconto FIXO e AUTOMÁTICO de 5% sobre o km oficial
+ * para todo lote pós-corte. Piso imutável: a configuração manual mensal só pode
+ * AUMENTAR acima de 5%, nunca diminuir abaixo.
+ * Lotes pré-corte (antes de 26/10 00:00 Brasília) mantêm a regra que tinham (sem desconto).
  */
 export const FUEL_PAYMENT_DISCOUNT_CUTOFF_DATE = '2026-10-26'
 export const FUEL_PAYMENT_DISCOUNT_CUTOFF_TS = new Date('2026-10-26T00:00:00-03:00').getTime()
-export const FUEL_PAYMENT_DISCOUNT_RATE = 0.15 // 15% de desconto
-export const FUEL_PAYMENT_FACTOR = 0.85 // Multiplicador pós-corte
+export const FUEL_PAYMENT_DISCOUNT_RATE = 0.05 // 5% de desconto (piso imutável)
+export const FUEL_PAYMENT_FACTOR = 0.95 // Multiplicador pós-corte
+export const FUEL_PAYMENT_MIN_DISCOUNT_PCT = 5
+
+/**
+ * Piso imutável do desconto de combustível: valor configurado abaixo de 5 é
+ * elevado ao piso de 5; valor maior (ex.: 10) é respeitado.
+ */
+export function resolveFuelDiscountPct(configuredPct?: number | null): number {
+  if (typeof configuredPct !== 'number' || !isFinite(configuredPct)) {
+    return FUEL_PAYMENT_MIN_DISCOUNT_PCT
+  }
+  return Math.max(FUEL_PAYMENT_MIN_DISCOUNT_PCT, configuredPct)
+}
 
 /**
  * Helper para verificar se um timestamp de criação ou data de rota cai a partir do corte de 26/10 no fuso de Brasília.
@@ -97,7 +111,7 @@ export interface CanonicalCourierTotals {
   manualAdjustmentDeltaKm?: number
   manualAdjustmentPeriodLabel?: string
   rawOfficialKmBeforeAdjustment?: number
-  // Novos valores derivados para pagamento de combustível (15% de desconto a partir de 26/10):
+  // Novos valores derivados para pagamento de combustível (desconto fixo de 5% a partir de 26/10):
   km_pagamento: number
   combustivel_pagamento: number
   desconto_km: number
@@ -145,6 +159,7 @@ export interface GetCanonicalCourierParams {
   settings?: Partial<AppSettingsRecord> | null
   approvalsMap?: Map<string, { approvedKm: number; status: 'approved' | 'rejected' | 'pending' }>
   manualAdjustments?: CourierPeriodManualAdjustmentRecord[]
+  manualDiscountPct?: number | null
 }
 
 export interface CalculateCanonicalTotalsParams {
@@ -158,6 +173,7 @@ export interface CalculateCanonicalTotalsParams {
   customEndDate?: string
   approvalsMap?: Map<string, { approvedKm: number; status: 'approved' | 'rejected' | 'pending' }>
   manualAdjustments?: CourierPeriodManualAdjustmentRecord[]
+  manualDiscountPct?: number | null
 }
 
 /**
@@ -189,6 +205,7 @@ export function calculateCanonicalCourierTotals(
     customEndDate,
     approvalsMap,
     manualAdjustments = [],
+    manualDiscountPct,
   } = params
 
   // GUARDA DE ENTRADA (REGRA DE OURO, v0.0.464):
@@ -449,16 +466,18 @@ export function calculateCanonicalCourierTotals(
 
     kmOficial = Number(kmOficial.toFixed(2))
 
-    // REGRA 26/10: KM Pagamento de Combustível com 15% de desconto a partir de 26/10
-    // Avaliar a data do lote/pedidos. Se pedidos/lote foram criados >= 26/10 00:00 Brasília (03:00 UTC),
-    // aplica-se desconto de 15% (fator 0.85). Caso contrário, sem desconto.
+    // REGRA (12/2026): desconto FIXO e AUTOMÁTICO de 5% sobre o km oficial para lotes
+    // pós-corte de 26/10. Piso imutável: o desconto manual mensal (app_settings) só pode
+    // AUMENTAR acima de 5%; nunca diminuir. Lotes pré-corte mantêm km integral.
     const earliestOrderTs = batchOrders.reduce((min, o) => {
       const oCreated = o.created ? new Date(o.created).getTime() : 0
       return oCreated > 0 && oCreated < min ? oCreated : min
     }, dateTs)
     const isDiscountEligible = isPostFuelPaymentCutoff(earliestOrderTs)
+    const effectiveDiscountPct = resolveFuelDiscountPct(manualDiscountPct)
+    const effectiveDiscountFactor = 1 - effectiveDiscountPct / 100
     const kmPagamentoLote = Number(
-      (isDiscountEligible ? kmOficial * FUEL_PAYMENT_FACTOR : kmOficial).toFixed(2),
+      (isDiscountEligible ? kmOficial * effectiveDiscountFactor : kmOficial).toFixed(2),
     )
 
     // Desvio de rota: NUNCA soma km. CONTAGEM de episódios e distância máxima
@@ -782,6 +801,7 @@ function resolveCanonicalParams(
     customEndDate: rest.customEndDate,
     approvalsMap: rest.approvalsMap,
     manualAdjustments: rest.manualAdjustments || [],
+    manualDiscountPct: rest.manualDiscountPct ?? null,
   }
 }
 

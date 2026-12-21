@@ -12,6 +12,7 @@
 
 /** Consumo padrão de moto, em km por litro. Usado só se app_settings estiver vazio. */
 export const DEFAULT_FUEL_CONSUMPTION_KML = 30.0
+export const DEFAULT_MOTO_FUEL_CONSUMPTION_KML = 30.0
 
 /** Preço padrão do litro, em reais. Usado só se app_settings estiver vazio. */
 export const DEFAULT_FUEL_PRICE_PER_LITER = 6.39

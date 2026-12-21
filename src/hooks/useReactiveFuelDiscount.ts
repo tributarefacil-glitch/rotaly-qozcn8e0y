@@ -6,6 +6,10 @@ import {
   setManualFuelDiscountPct,
   getReferenceMonthKey,
 } from '@/services/kmAuditEngineService'
+import {
+  FUEL_PAYMENT_MIN_DISCOUNT_PCT,
+  resolveFuelDiscountPct,
+} from '@/services/canonicalCourierTotalsService'
 
 export interface UseReactiveFuelDiscountOptions {
   referenceMonthKey?: string
@@ -35,19 +39,20 @@ export function useReactiveFuelDiscount(
     ? (arg1 as UseReactiveFuelDiscountOptions).onSaveSettings
     : arg3
 
+  // Piso imutável de 5% (decisão do dono 12/2026): leitura e gravação nunca ficam abaixo.
   const [discountPct, setDiscountPct] = useState<number>(() =>
-    getManualFuelDiscountPct(monthKey, settings),
+    resolveFuelDiscountPct(getManualFuelDiscountPct(monthKey, settings)),
   )
 
   useEffect(() => {
-    setDiscountPct(getManualFuelDiscountPct(monthKey, settings))
+    setDiscountPct(resolveFuelDiscountPct(getManualFuelDiscountPct(monthKey, settings)))
   }, [monthKey, settings])
 
   useEffect(() => {
     const handleDiscountChanged = (e: Event) => {
       const customEvent = e as CustomEvent<{ monthKey: string; pct: number }>
       if (customEvent.detail && customEvent.detail.monthKey === monthKey) {
-        setDiscountPct(customEvent.detail.pct)
+        setDiscountPct(resolveFuelDiscountPct(customEvent.detail.pct))
       }
     }
 
@@ -64,14 +69,16 @@ export function useReactiveFuelDiscount(
 
   const updateDiscount = useCallback(
     async (pct: number) => {
-      setDiscountPct(pct)
-      await setManualFuelDiscountPct(monthKey, pct, settings, onSettingsUpdated as any)
+      const safePct = resolveFuelDiscountPct(pct)
+      setDiscountPct(safePct)
+      await setManualFuelDiscountPct(monthKey, safePct, settings, onSettingsUpdated as any)
     },
     [monthKey, settings, onSettingsUpdated],
   )
 
   return {
     discountPct,
+    minDiscountPct: FUEL_PAYMENT_MIN_DISCOUNT_PCT,
     updateDiscount,
     manualDiscountPct: discountPct,
     setManualDiscountPct: updateDiscount,

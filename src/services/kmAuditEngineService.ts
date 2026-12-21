@@ -13,7 +13,11 @@ import {
   getRouteBatchDisplay,
   deriveRouteBatchKey,
 } from '@/lib/routeBatchHelper'
-import { isPostFuelPaymentCutoff } from '@/services/canonicalCourierTotalsService'
+import {
+  isPostFuelPaymentCutoff,
+  resolveFuelDiscountPct,
+  FUEL_PAYMENT_MIN_DISCOUNT_PCT,
+} from '@/services/canonicalCourierTotalsService'
 import { MapDataService } from '@/lib/mapDataService'
 import { safeSetLocalStorage } from '@/lib/safeStorage'
 import { haversineDistanceMeters } from '@/lib/geo'
@@ -115,7 +119,8 @@ export function getReferenceMonthKey(
 }
 
 /**
- * Lê o percentual de desconto manual para o mês de referência de settings e localStorage (0, 5, 10, 15 - padrão 15)
+ * Lê o percentual de desconto manual para o mês de referência de settings e localStorage.
+ * Piso imutável (decisão 12/2026): qualquer valor abaixo de 5 é elevado a 5 (padrão pós-corte).
  */
 export function getManualFuelDiscountPct(
   monthKey: string,
@@ -124,23 +129,23 @@ export function getManualFuelDiscountPct(
   const extraRecord = settings?.extra as Record<string, unknown> | undefined
   const monthlyMap = extraRecord?.fuel_discount_monthly as Record<string, number> | undefined
   const fromSettings = monthlyMap?.[monthKey]
-  if (typeof fromSettings === 'number' && [0, 5, 10, 15].includes(fromSettings)) {
-    return fromSettings
+  if (typeof fromSettings === 'number' && isFinite(fromSettings) && fromSettings > 0) {
+    return resolveFuelDiscountPct(fromSettings)
   }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const stored = window.localStorage.getItem(`rotaly_fuel_discount_${monthKey}`)
       if (stored !== null) {
         const parsed = Number(stored)
-        if ([0, 5, 10, 15].includes(parsed)) {
-          return parsed
+        if (isFinite(parsed) && parsed > 0) {
+          return resolveFuelDiscountPct(parsed)
         }
       }
     }
   } catch {
     /* ignore */
   }
-  return 15
+  return FUEL_PAYMENT_MIN_DISCOUNT_PCT
 }
 
 /**
@@ -493,7 +498,7 @@ export function calculateKmAuditSummary(
     selectedBatchKey = 'all',
     searchQuery = '',
     eligibleCouriers = [],
-    manualDiscountPct = 15,
+    manualDiscountPct,
     settings = null,
   } = params
 
@@ -615,7 +620,9 @@ export function calculateKmAuditSummary(
       return t > 0 && t < min ? t : min
     }, Number.MAX_SAFE_INTEGER)
     const isDiscountPostCutoff = isPostFuelPaymentCutoff(earliestCreatedTs)
-    const discountFactor = 1 - manualDiscountPct / 100
+    // Piso imutável de 5% (decisão 12/2026): configuração menor é elevada a 5%; maior é respeitada.
+    const effectiveDiscountPct = resolveFuelDiscountPct(manualDiscountPct)
+    const discountFactor = 1 - effectiveDiscountPct / 100
     const bKmPagamento = isDiscountPostCutoff ? bRoad * discountFactor : bRoad
 
     const bGps = batchRows.reduce((max, r) => {

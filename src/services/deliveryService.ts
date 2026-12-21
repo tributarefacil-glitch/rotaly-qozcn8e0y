@@ -2631,14 +2631,14 @@ export const deliveryService = {
       console.warn('Error fetching app_settings:', e)
     }
 
-    // Default fallback
+    // Default fallback (alinhado à taxa oficial de moto das app_settings: 30 km/L)
     return {
       id: 'default',
       key: 'global_settings',
       fuel_price_per_liter: 6.49,
-      fuel_consumption_kml: 35.0,
+      fuel_consumption_kml: 30.0,
       moto_fuel_price: 6.49,
-      moto_consumption_kml: 35.0,
+      moto_consumption_kml: 30.0,
       carro_fuel_price: 6.49,
       carro_consumption_kml: 12.0,
       caminhao_fuel_price: 6.49,
