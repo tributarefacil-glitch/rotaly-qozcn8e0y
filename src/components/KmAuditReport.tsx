@@ -63,6 +63,7 @@ import { haversineDistanceMeters } from '@/lib/geo'
 import { MapDataService } from '@/lib/mapDataService'
 import { compararKm, getLoteCanonico } from '@/utils/kmAudit'
 import {
+  FUEL_PAYMENT_DISCOUNT_CUTOFF_DATE,
   FUEL_PAYMENT_FACTOR,
   FUEL_PAYMENT_MIN_DISCOUNT_PCT,
   resolveFuelDiscountPct,
@@ -168,7 +169,7 @@ export const KmAuditReport: React.FC<KmAuditReportProps> = ({
     return getReferenceMonthKey(selectedDateFilter, customStartDate)
   }, [selectedDateFilter, customStartDate])
 
-  // Percentual manual de desconto do card reativo (opções: 0, 5, 10, 15 - padrão 15)
+  // Percentual vigente do card reativo: piso imutável de 5% (opções: 5, 10, 15)
   const { discountPct: manualDiscountPct, updateDiscount: handleSelectDiscount } =
     useReactiveFuelDiscount(referenceMonthKey, settings as AppSettingsRecord, onDataChange)
 
@@ -1142,24 +1143,20 @@ export const KmAuditReport: React.FC<KmAuditReportProps> = ({
                     KM Pagamento de Combustível
                   </span>
                   <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[9px] px-1.5 py-0 font-bold uppercase">
-                    {manualDiscountPct === 0
-                      ? 'Admin • Sem desconto (0%)'
-                      : `Admin • -${manualDiscountPct}% após 26/10`}
+                    {`Admin • Desconto vigente: ${manualDiscountPct}% (piso ${FUEL_PAYMENT_MIN_DISCOUNT_PCT}%)`}
                   </Badge>
                 </div>
                 <p className="text-[11px] text-slate-600">
-                  {manualDiscountPct === 0
-                    ? 'Base canônica para reembolso de combustível. Sem desconto aplicado (100% do KM viário).'
-                    : `Base canônica para reembolso de combustível. Pedidos criados a partir de 26/10 aplicam desconto de ${manualDiscountPct}% sobre o KM viário.`}
+                  {`Base canônica para reembolso de combustível. Pedidos criados a partir de ${FUEL_PAYMENT_DISCOUNT_CUTOFF_DATE} aplicam desconto de ${manualDiscountPct}% sobre o KM viário (piso imutável de ${FUEL_PAYMENT_MIN_DISCOUNT_PCT}%).`}
                 </p>
 
-                {/* Seletor manual de desconto: 0%, 5%, 10%, 15% */}
+                {/* Seletor manual de desconto: piso imutável de 5%, opções crescentes (0% não existe mais) */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-900">
                     Desconto manual ({referenceMonthKey}):
                   </span>
                   <div className="inline-flex items-center rounded-lg border border-emerald-300 bg-white/80 p-0.5 shadow-2xs">
-                    {[0, 5, 10, 15].map((pct) => {
+                    {[FUEL_PAYMENT_MIN_DISCOUNT_PCT, 10, 15].map((pct) => {
                       const isSelected = manualDiscountPct === pct
                       return (
                         <button
@@ -1171,24 +1168,20 @@ export const KmAuditReport: React.FC<KmAuditReportProps> = ({
                               ? 'bg-emerald-600 text-white shadow-xs'
                               : 'text-emerald-800 hover:bg-emerald-50'
                           }`}
-                          title={
-                            pct === 0
-                              ? 'Sem desconto (vale o KM viário integral)'
-                              : `Aplicar desconto de ${pct}% sobre o KM viário`
-                          }
+                          title={`Aplicar desconto de ${pct}% sobre o KM viário`}
                         >
                           {pct}%
                         </button>
                       )
                     })}
                   </div>
-                  {manualDiscountPct !== 15 && (
+                  {manualDiscountPct !== FUEL_PAYMENT_MIN_DISCOUNT_PCT && (
                     <button
                       type="button"
-                      onClick={() => handleSelectDiscount(15)}
+                      onClick={() => handleSelectDiscount(FUEL_PAYMENT_MIN_DISCOUNT_PCT)}
                       className="text-[10px] text-emerald-700 underline hover:text-emerald-900 ml-1 font-medium"
                     >
-                      Restaurar padrão (15%)
+                      Restaurar padrão (5%)
                     </button>
                   )}
                 </div>
