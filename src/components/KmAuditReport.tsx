@@ -64,6 +64,8 @@ import { MapDataService } from '@/lib/mapDataService'
 import { compararKm, getLoteCanonico } from '@/utils/kmAudit'
 import {
   FUEL_PAYMENT_FACTOR,
+  FUEL_PAYMENT_MIN_DISCOUNT_PCT,
+  resolveFuelDiscountPct,
   isPostFuelPaymentCutoff,
 } from '@/services/canonicalCourierTotalsService'
 import {

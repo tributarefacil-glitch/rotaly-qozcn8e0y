@@ -473,30 +473,29 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
     'week',
   )
   const adminReferenceMonthKey = useMemo(() => getReferenceMonthKey(), [])
-  const {
-    manualDiscountPct: adminManualDiscountPct,
-    setManualDiscountPct: setAdminManualDiscountPct,
-  } = useReactiveFuelDiscount({
-    referenceMonthKey: adminReferenceMonthKey,
-    settings,
-    onSaveSettings: async (newPct) => {
-      try {
-        const currentExtra = (settings?.extra as Record<string, unknown>) || {}
-        const currentMonthly = (currentExtra.fuel_discount_monthly as Record<string, number>) || {}
-        await deliveryService.updateSettings({
-          extra: {
-            ...currentExtra,
-            fuel_discount_monthly: {
-              ...currentMonthly,
-              [adminReferenceMonthKey]: newPct,
+  const { discountPct: adminManualDiscountPct, setManualDiscountPct: setAdminManualDiscountPct } =
+    useReactiveFuelDiscount({
+      referenceMonthKey: adminReferenceMonthKey,
+      settings,
+      onSaveSettings: async (newPct) => {
+        try {
+          const currentExtra = (settings?.extra as Record<string, unknown>) || {}
+          const currentMonthly =
+            (currentExtra.fuel_discount_monthly as Record<string, number>) || {}
+          await deliveryService.updateSettings({
+            extra: {
+              ...currentExtra,
+              fuel_discount_monthly: {
+                ...currentMonthly,
+                [adminReferenceMonthKey]: newPct,
+              },
             },
-          },
-        })
-      } catch (err) {
-        console.warn('[AdminDashboard] Falha ao persistir desconto de combustível:', err)
-      }
-    },
-  })
+          })
+        } catch (err) {
+          console.warn('[AdminDashboard] Falha ao persistir desconto de combustível:', err)
+        }
+      },
+    })
   const [isNewFuelAdvanceModalOpen, setIsNewFuelAdvanceModalOpen] = useState(false)
   const [advanceCourierId, setAdvanceCourierId] = useState('')
 
@@ -2292,7 +2291,7 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
                                   </div>
                                 )}
 
-                              {/* CARD EXCLUSIVO ADMIN: KM PAGAMENTO DE COMBUSTÍVEL (-15% PÓS 26/10) */}
+                              {/* CARD EXCLUSIVO ADMIN: KM PAGAMENTO DE COMBUSTÍVEL (percentual vigente do motor canônico) */}
                               {(() => {
                                 const courierFuelPayment = calculateFuelKmPayment({
                                   orders: activeFuelOrdersPool.filter(
@@ -2315,7 +2314,7 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
                                         variant="outline"
                                         className="text-[9px] px-1.5 py-0 font-bold border-emerald-300 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300"
                                       >
-                                        Admin • -{adminManualDiscountPct}% pós 26/10
+                                        Admin • Percentual vigente
                                       </Badge>
                                     </div>
                                     <div className="flex items-baseline justify-between pt-0.5">

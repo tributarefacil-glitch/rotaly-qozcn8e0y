@@ -76,6 +76,7 @@ import {
 } from '@/lib/operationalWindow'
 import { buildCourierCustomerMessage, openCustomerWhatsApp } from '@/lib/whatsappTracking'
 import { toast } from 'sonner'
+import { useAuth } from '@/contexts/AuthContext'
 
 export interface CourierDeliveryHistoryItem {
   order: OrderRecord
@@ -138,6 +139,15 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
   initialPeriodFilter = 'week',
   advances: externalAdvances,
 }) => {
+  // REGRA IMUTÁVEL DO DONO (invisibilidade do desconto): nenhum desconto, fator ou
+  // percentual de combustível pode aparecer para vendedor ou entregador. O gate é
+  // pelo papel do usuário autenticado (não por quem abriu o modal): vendedor e
+  // entregador veem apenas valores finais (km, combustível, saldo); só o admin
+  // vê a mecânica vigente.
+  const { user: authenticatedViewer } = useAuth()
+  const viewerRole = authenticatedViewer?.role
+  const isPrivilegedViewer = viewerRole === 'admin' || viewerRole === 'master'
+  const isAdminViewer = viewerRole === 'admin'
   const [periodFilter, setPeriodFilter] = useState<'all' | 'today' | 'week' | 'month' | 'custom'>(
     initialPeriodFilter,
   )
@@ -1127,7 +1137,7 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
 
         {/* CORPO DO MODAL COM ROLAGEM */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {/* CARD EXCLUSIVO ADMIN: KM PAGAMENTO DE COMBUSTÍVEL (-15% PÓS 26/10) */}
+          {/* CARD KM PAGAMENTO DE COMBUSTÍVEL — mecânica de desconto visível SOMENTE ao admin */}
           <div className="p-3.5 rounded-xl bg-gradient-to-r from-emerald-950/40 via-[#0E1738] to-emerald-900/30 border border-emerald-500/40 shadow-lg relative overflow-hidden">
             <div className="absolute top-0 left-0 right-0 h-1 bg-emerald-500" />
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1140,13 +1150,16 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
                     <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
                       KM Pagamento de Combustível
                     </span>
-                    <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 text-[9px] px-1.5 py-0 font-bold uppercase">
-                      Admin • -15% após 26/10
-                    </Badge>
+                    {isAdminViewer && (
+                      <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 text-[9px] px-1.5 py-0 font-bold uppercase">
+                        Admin • Percentual vigente
+                      </Badge>
+                    )}
                   </div>
                   <p className="text-[11px] text-slate-300 mt-0.5">
-                    Base canônica para reembolso de combustível. Pedidos a partir de 26/10 aplicam
-                    desconto de 15% sobre o KM viário.
+                    {isPrivilegedViewer
+                      ? 'Base canônica para reembolso de combustível, com o percentual vigente aplicado sobre o KM viário.'
+                      : 'Base usada para o pagamento de combustível do período.'}
                   </p>
                 </div>
               </div>
@@ -1182,7 +1195,7 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
 
                 <div>
                   <span className="text-[10px] text-slate-400 block uppercase font-semibold">
-                    Viário Oficial (Sem Desconto)
+                    Viário Oficial
                   </span>
                   <span className="text-xs font-mono text-slate-300">
                     {metricsSummary.totalKm.toLocaleString('pt-BR', {
