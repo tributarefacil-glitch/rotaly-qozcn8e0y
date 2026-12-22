@@ -8,17 +8,28 @@
  * (`moto_consumption_kml` / `moto_fuel_price`). O parâmetro gravado pelo Admin era
  * ignorado e o sistema caía no default do código (R$ 6,49 em vez de R$ 6,39).
  *
+ * Em 12/2026, com a decisão do dono de "desconto fixo e automático de 5%", o piso
+ * passou a valer para lote pós-corte 26/10 (fator 0,95). Lote pré-corte fica
+ * integral — o fator 0,85 antigo só vive em lotes já GRAVADOS antes do corte
+ * (o motor nunca re-aplica 15% em lote novo).
+ *
  * Estes testes travam as regras que não podem voltar a quebrar silenciosamente:
  *  1. Bicicleta é isenta (R$ 0,00) mesmo com km na rota.
- *  2. Desconto de 15% só vale a partir do corte de 26/10/2026, pela data do LOTE.
- *  3. Desvio de GPS nunca aumenta o pagamento (paga a rota planejada).
- *  4. Deduplicação por lote: uma volta à base por lote, não uma por pedido.
- *  5. Filtro de período: pedido de outro mês não entra no total.
- *  6. O valor final em R$ confere centavo a centavo.
+ *  2. Piso de 5% (fator 0,95) vale a partir do corte de 26/10/2026, pela data do LOTE;
+ *     lote pré-corte fica integral (sem desconto aplicado no cálculo).
+ *  3. Piso imutável: desconto manual abaixo de 5% é ELEVADO a 5%; manual maior (10%) respeitado.
+ *  4. Desvio de GPS nunca aumenta o pagamento (paga a rota planejada).
+ *  5. Deduplicação por lote: uma volta à base por lote, não uma por pedido.
+ *  6. Filtro de período: pedido de outro mês não entra no total.
+ *  7. O valor final em R$ confere centavo a centavo.
  */
 
 import { describe, it, expect } from 'vitest'
 import { calculateFuelKmPayment } from '@/services/fuelKmPaymentService'
+import {
+  FUEL_PAYMENT_DISCOUNT_CUTOFF_DATE,
+  FUEL_PAYMENT_MIN_DISCOUNT_PCT,
+} from '@/services/canonicalCourierTotalsService'
 import type { AppSettingsRecord, OrderRecord } from '@/types/delivery'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -74,8 +85,19 @@ function makeSettings(
 }
 
 // Datas de referência (fuso Brasília, -03:00)
-const ANTES_DO_CORTE = new Date('2026-10-20T12:00:00-03:00') // 20/10 — sem desconto
-const DEPOIS_DO_CORTE = new Date('2026-11-05T12:00:00-03:00') // 05/11 — com 15%
+const ANTES_DO_CORTE = new Date('2026-10-20T12:00:00-03:00') // 20/10 — lote integral
+const DEPOIS_DO_CORTE = new Date('2026-11-05T12:00:00-03:00') // 05/11 — piso de 5% (0,95)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 0. Constantes do corte e do piso
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('Constantes do piso de desconto e do corte', () => {
+  it('corte é 26/10/2026 e piso é 5%', () => {
+    expect(FUEL_PAYMENT_DISCOUNT_CUTOFF_DATE).toBe('2026-10-26')
+    expect(FUEL_PAYMENT_MIN_DISCOUNT_PCT).toBe(5)
+  })
+})
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Bicicleta isenta
@@ -99,11 +121,11 @@ describe('calculateFuelKmPayment — bicicleta é isenta', () => {
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2. Corte de 26/10/2026 — quando o desconto de 15% passa a valer
+// 2. Corte de 26/10/2026 — piso de 5% (fator 0,95) pós-corte; pré-corte fica integral
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('calculateFuelKmPayment — corte do desconto de 15% (26/10/2026)', () => {
-  it('ANTES do corte: paga 100% do km viário', () => {
+describe('calculateFuelKmPayment — corte de 26/10/2026: piso de 5% no km oficial', () => {
+  it('ANTES do corte: lote pré-26/10 fica integral (sem desconto no cálculo)', () => {
     const r = calculateFuelKmPayment({
       orders: [
         makeOrder({
@@ -122,11 +144,11 @@ describe('calculateFuelKmPayment — corte do desconto de 15% (26/10/2026)', () 
     })
 
     expect(r.kmViarioOficial).toBe(20)
-    expect(r.kmPagamento).toBe(20) // sem corte
+    expect(r.kmPagamento).toBe(20) // integral — regra antiga do lote pré-corte
     expect(r.descontoKm).toBe(0)
   })
 
-  it('DEPOIS do corte: paga 85% do km viário', () => {
+  it('DEPOIS do corte: paga 95% do km viário (piso de 5%)', () => {
     const r = calculateFuelKmPayment({
       orders: [makeOrder({ total_route_with_return_km: 20 })],
       courier: MOTO,
@@ -136,8 +158,9 @@ describe('calculateFuelKmPayment — corte do desconto de 15% (26/10/2026)', () 
     })
 
     expect(r.kmViarioOficial).toBe(20)
-    expect(r.kmPagamento).toBe(17) // 20 × 0,85
-    expect(r.descontoKm).toBe(3)
+    expect(r.kmPagamento).toBe(19) // 20 × 0,95
+    expect(r.descontoKm).toBe(1)
+    expect(r.appliedDiscountPct).toBe(5)
   })
 
   it('o desconto vale pelo início do LOTE, não pela data que o filtro usou', () => {
@@ -160,7 +183,93 @@ describe('calculateFuelKmPayment — corte do desconto de 15% (26/10/2026)', () 
       settings: null,
     })
 
-    expect(r.kmPagamento).toBe(10) // 25/10 < 26/10 → sem desconto
+    expect(r.kmPagamento).toBe(10) // 25/10 < 26/10 → integral
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2b. Piso imutável de 5% — manual menor é elevado, manual maior é respeitado
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('calculateFuelKmPayment — piso imutável de 5%', () => {
+  it('desconto manual de 3% é ELEVADO ao piso de 5%', () => {
+    const r = calculateFuelKmPayment({
+      orders: [makeOrder({ total_route_with_return_km: 20 })],
+      courier: MOTO,
+      periodFilter: 'all',
+      referenceDate: DEPOIS_DO_CORTE,
+      manualDiscountPct: 3,
+      settings: null,
+    })
+
+    expect(r.appliedDiscountPct).toBe(5)
+    expect(r.kmPagamento).toBe(19) // 20 × 0,95
+    expect(r.descontoKm).toBe(1)
+  })
+
+  it('desconto manual de 2,9% (decimal) também é elevado ao piso', () => {
+    const r = calculateFuelKmPayment({
+      orders: [makeOrder({ total_route_with_return_km: 20 })],
+      courier: MOTO,
+      periodFilter: 'all',
+      referenceDate: DEPOIS_DO_CORTE,
+      manualDiscountPct: 2.9,
+      settings: null,
+    })
+
+    expect(r.appliedDiscountPct).toBe(5)
+    expect(r.kmPagamento).toBe(19)
+  })
+
+  it('desconto manual de 10% é RESPEITADO (fica acima do piso)', () => {
+    const r = calculateFuelKmPayment({
+      orders: [makeOrder({ total_route_with_return_km: 20 })],
+      courier: MOTO,
+      periodFilter: 'all',
+      referenceDate: DEPOIS_DO_CORTE,
+      manualDiscountPct: 10,
+      settings: null,
+    })
+
+    expect(r.appliedDiscountPct).toBe(10)
+    expect(r.kmPagamento).toBe(18) // 20 × 0,90
+    expect(r.descontoKm).toBe(2)
+  })
+
+  it('desconto manual exatamente 5% mantém o piso (não desce nem sobe)', () => {
+    const r = calculateFuelKmPayment({
+      orders: [makeOrder({ total_route_with_return_km: 20 })],
+      courier: MOTO,
+      periodFilter: 'all',
+      referenceDate: DEPOIS_DO_CORTE,
+      manualDiscountPct: 5,
+      settings: null,
+    })
+
+    expect(r.appliedDiscountPct).toBe(5)
+    expect(r.kmPagamento).toBe(19)
+  })
+
+  it('desconto manual não afeta lote pré-corte (fica integral)', () => {
+    const r = calculateFuelKmPayment({
+      orders: [
+        makeOrder({
+          id: 'ord_pre',
+          created: '2026-10-20 10:00:00.000Z',
+          route_started_at: '2026-10-20 09:00:00.000Z',
+          route_finished_at: '2026-10-20 11:00:00.000Z',
+          route_batch_key: 'rb_courier_edson_20261020_540',
+          total_route_with_return_km: 20,
+        }),
+      ],
+      courier: MOTO,
+      periodFilter: 'all',
+      referenceDate: ANTES_DO_CORTE,
+      manualDiscountPct: 10,
+      settings: null,
+    })
+
+    expect(r.kmPagamento).toBe(20) // integral — manual maior não alcança lote pré-corte
   })
 })
 
@@ -190,7 +299,7 @@ describe('calculateFuelKmPayment — paga a ROTA PLANEJADA, não o desvio', () =
     })
 
     expect(r.kmViarioOficial).toBe(20)
-    expect(r.kmPagamento).toBe(17) // 20 × 0,85 — o 45 do GPS é ignorado
+    expect(r.kmPagamento).toBe(19) // 20 × 0,95 — o 45 do GPS é ignorado
   })
 })
 
@@ -344,12 +453,12 @@ describe('calculateFuelKmPayment — o valor em R$ que sai para o entregador', (
     })
 
     expect(r.kmViarioOficial).toBe(17.2)
-    expect(r.kmPagamento).toBe(14.6) // 17,2 × 0,85 = 14,62 → 14,6 (1 casa)
-    // combustível = (14,6 / 30) × 6,39 = 3,1098 → R$ 3,11
-    expect(r.combustivelPagamento).toBe(3.11)
+    expect(r.kmPagamento).toBe(16.3) // 17,2 × 0,95 = 16,34 → 16,3 (1 casa)
+    // combustível = (16,3 / 30) × 6,39 = 3,4719 → R$ 3,47
+    expect(r.combustivelPagamento).toBe(3.47)
     // viário cheio = (17,2 / 30) × 6,39 = 3,6636 → R$ 3,66
     expect(r.combustivelViarioOficial).toBe(3.66)
-    expect(r.descontoCombustivel).toBe(0.55) // 3,66 - 3,11
+    expect(r.descontoCombustivel).toBe(0.19) // 3,66 - 3,47
   })
 
   it('mudar o preço do litro em app_settings muda o pagamento (parametrização viva)', () => {
@@ -371,8 +480,8 @@ describe('calculateFuelKmPayment — o valor em R$ que sai para o entregador', (
 
     // Se o parâmetro fosse ignorado (o bug de 10/11), os dois dariam o mesmo valor.
     expect(caro.combustivelPagamento).toBeGreaterThan(barato.combustivelPagamento)
-    expect(barato.combustivelPagamento).toBe(2.43) // (14,6/30)×5,00 = 2,4333
-    expect(caro.combustivelPagamento).toBe(3.41) // (14,6/30)×7,00 = 3,4066
+    expect(barato.combustivelPagamento).toBe(2.72) // (16,3/30)×5,00 = 2,71667 → 2,72
+    expect(caro.combustivelPagamento).toBe(3.8) // (16,3/30)×7,00 = 3,80333 → 3,80
   })
 
   it('lista vazia devolve zero, não NaN nem Infinity', () => {
