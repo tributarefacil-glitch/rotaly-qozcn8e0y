@@ -35,7 +35,19 @@ import {
   Layers,
   ExternalLink,
   Sparkles,
+  Loader2,
 } from 'lucide-react'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Textarea } from '@/components/ui/textarea'
 import pb from '@/lib/pocketbase/client'
 import { toast as sonnerToast } from 'sonner'
 import { OrderRecord, UserRecord, AppSettingsRecord, LocationRecord } from '@/types/delivery'
@@ -145,6 +157,50 @@ export const ControlTowerModals: React.FC<ControlTowerModalsProps> = ({
   // Estado local para armazenar geocodificação reversa do endereço atual do entregador selecionado
   const [resolvedCourierAddress, setResolvedCourierAddress] = React.useState<string | null>(null)
   const [isLoadingCourierAddress, setIsLoadingCourierAddress] = React.useState<boolean>(false)
+
+  // Encerramento de rota pelo admin (emergência): alvo, motivo obrigatório e estado de envio
+  const [encerrarRotaTarget, setEncerrarRotaTarget] = React.useState<UserRecord | null>(null)
+  const [encerrarRotaMotivo, setEncerrarRotaMotivo] = React.useState('')
+  const [isEncerrandoRota, setIsEncerrandoRota] = React.useState(false)
+
+  const encerrarRotaTargetData = encerrarRotaTarget
+    ? allCourierData.find((c) => c.courier.id === encerrarRotaTarget.id)
+    : null
+  const encerrarPendingCount = (encerrarRotaTargetData?.allAssignedOrders || []).filter(
+    (o) => o.status !== 'delivered' && o.status !== 'cancelled',
+  ).length
+
+  const handleConfirmEncerrarRota = async () => {
+    const target = encerrarRotaTarget
+    if (!target) return
+    const motivo = encerrarRotaMotivo.trim()
+    if (!motivo) return
+    setIsEncerrandoRota(true)
+    try {
+      const res = await deliveryService.encerrarRotaPorAdmin({
+        courierId: target.id,
+        motivo,
+      })
+      toast({
+        title: 'Rota encerrada',
+        description: `${res.cancelledOrdersCount} entrega(s) cancelada(s) com o motivo informado. ${res.preservedDeliveredCount} concluída(s) preservada(s). Entregador liberado (idle).`,
+      })
+      setEncerrarRotaTarget(null)
+      setEncerrarRotaMotivo('')
+      fetchData()
+      if (onRefresh) onRefresh()
+      setSelectedCourier(null)
+    } catch (err) {
+      console.error('[ControlTowerModals] Erro ao encerrar rota:', err)
+      toast({
+        title: 'Erro ao encerrar rota',
+        description: 'Não foi possível encerrar a rota agora. Verifique e tente novamente.',
+        variant: 'destructive',
+      })
+    } finally {
+      setIsEncerrandoRota(false)
+    }
+  }
 
   // Disparar geocodificação reversa EXCLUSIVAMENTE da última posição GPS real do entregador
   // (obtida da collection locations daquele courier). Nunca da base de partida nem endereço fictício.
@@ -1736,6 +1792,38 @@ export const ControlTowerModals: React.FC<ControlTowerModalsProps> = ({
                       </Button>
                     </div>
 
+                    {/* ENCERRAR ROTA DO ENTREGADOR (emergência admin — difere de Cancelar Rota:
+                        as pendentes são CANCELADAS com o mesmo motivo, não voltam ao pool) */}
+                    {(() => {
+                      const pendingEncerrar = (data?.allAssignedOrders || []).filter(
+                        (o) => o.status !== 'delivered' && o.status !== 'cancelled',
+                      )
+                      const canEncerrar =
+                        Boolean(data) && (data.hasRouteStarted || pendingEncerrar.length > 0)
+                      if (!canEncerrar) return null
+                      return (
+                        <div className="pt-1">
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            disabled={isEncerrandoRota}
+                            onClick={() => {
+                              setEncerrarRotaMotivo('')
+                              setEncerrarRotaTarget(selectedCourier)
+                            }}
+                            className="w-full bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs gap-1.5 rounded-xl h-8 shadow-md shadow-rose-950/40"
+                          >
+                            <AlertOctagon className="h-3.5 w-3.5" />
+                            Encerrar rota do entregador
+                          </Button>
+                          <p className="text-[10px] text-slate-500 mt-1 leading-tight">
+                            Cancela as {pendingEncerrar.length} entrega(s) pendente(s) deste lote
+                            com o mesmo motivo. Entregas já concluídas ficam intactas.
+                          </p>
+                        </div>
+                      )
+                    })()}
+
                     {/* Contato Direto */}
                     <div className="pt-2 flex gap-2">
                       <Button
@@ -1762,6 +1850,93 @@ export const ControlTowerModals: React.FC<ControlTowerModalsProps> = ({
             })()}
         </DialogContent>
       </Dialog>
+
+      {/* 7. ALERT DIALOG: ENCERRAR ROTA DO ENTREGADOR (motivo obrigatório) */}
+      <AlertDialog
+        open={!!encerrarRotaTarget}
+        onOpenChange={(open) => {
+          if (!open && !isEncerrandoRota) {
+            setEncerrarRotaTarget(null)
+            setEncerrarRotaMotivo('')
+          }
+        }}
+      >
+        <AlertDialogContent className="sm:max-w-md bg-[#0A1128] border border-[#1E2B58] text-slate-100">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-rose-400 font-heading">
+              <AlertOctagon className="h-5 w-5 text-rose-400 shrink-0" />
+              Encerrar rota do entregador?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="space-y-2.5 pt-2 text-xs text-slate-300">
+              <p>
+                A rota de{' '}
+                <strong className="text-white">{encerrarRotaTarget?.name || 'Entregador'}</strong>{' '}
+                será encerrada imediatamente.
+              </p>
+              <div className="p-3 rounded-xl bg-[#070D1E] border border-slate-800 space-y-1 text-[11px] text-slate-400">
+                <p>
+                  •{' '}
+                  <strong className="text-rose-300">
+                    {encerrarPendingCount} entrega(s) pendente(s)
+                  </strong>{' '}
+                  será(ão) cancelada(s) com o mesmo motivo.
+                </p>
+                <p>
+                  • Entregas já concluídas{' '}
+                  <strong className="text-emerald-300">ficam intactas</strong>.
+                </p>
+                <p>• Os pedidos NÃO voltam ao pool — esta ação é definitiva (emergência).</p>
+                <p>
+                  • O entregador sai de busy e passa para o status{' '}
+                  <strong className="text-white">idle</strong>.
+                </p>
+              </div>
+              <div className="space-y-1.5 pt-1">
+                <label
+                  htmlFor="encerrar-rota-motivo"
+                  className="text-[11px] font-bold text-slate-300 uppercase tracking-wider"
+                >
+                  Motivo do encerramento (obrigatório)
+                </label>
+                <Textarea
+                  id="encerrar-rota-motivo"
+                  value={encerrarRotaMotivo}
+                  onChange={(e) => setEncerrarRotaMotivo(e.target.value)}
+                  placeholder="Ex.: entregador acidentado, rota interrompida"
+                  rows={3}
+                  disabled={isEncerrandoRota}
+                  className="bg-[#070D1E] border-[#1E2B58] text-slate-100 text-xs placeholder:text-slate-600 focus-visible:ring-rose-500/40"
+                />
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="flex-col sm:flex-row gap-2">
+            <AlertDialogCancel
+              disabled={isEncerrandoRota}
+              className="border-[#1E2B58] text-slate-300 hover:text-white hover:bg-slate-800 text-xs"
+            >
+              Manter rota aberta
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={isEncerrandoRota || !encerrarRotaMotivo.trim()}
+              onClick={(e) => {
+                e.preventDefault()
+                handleConfirmEncerrarRota()
+              }}
+              className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+            >
+              {isEncerrandoRota ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Encerrando...
+                </>
+              ) : (
+                'Encerrar rota definitivamente'
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   )
 }

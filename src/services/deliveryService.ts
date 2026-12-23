@@ -4,6 +4,10 @@ import { haversineDistanceMeters } from '@/lib/geo'
 import { MapDataService } from '@/lib/mapDataService'
 import { calculateCourierFuelMetrics } from '@/hooks/useCourierFuelMetrics'
 import { recalcularLote, RecalcularLoteResult } from '@/services/recalcularLoteHelper'
+import {
+  buildRotaEncerramentoPlan,
+  buildEncerrarRotaOrderCancelPayload,
+} from '@/services/encerrarRotaService'
 import { getOperationalWindow } from '../lib/operationalWindow'
 import { pbWriteRetry, sleepWithJitter } from '@/lib/pbWriteRetry'
 import { safeSetLocalStorage } from '@/lib/safeStorage'
@@ -4440,6 +4444,157 @@ export const deliveryService = {
       }
     } catch (err) {
       console.error('Error cancelling active route:', err)
+      throw err
+    }
+  },
+
+  /**
+   * ENCERRAR ROTA DO ENTREGADOR (ação de admin na Torre de Controle — caso de emergência,
+   * ex.: entregador acidentado com rota aberta). Diferente de cancelActiveRoute:
+   * - NÃO devolve pedidos ao pool: TODAS as pendentes/in_transit do lote viram 'cancelled'
+   *   com o MESMO motivo informado pelo admin (notes), route_finished=true.
+   * - Preserva intactas as entregas 'delivered' e as já 'cancelled'.
+   * - O entregador sai de 'busy' e volta para 'idle'.
+   * - Audit_trail com payload direto: user_id do admin autenticado, actor_name = nome do
+   *   admin, action 'encerrar_rota_admin', metadata.system_trigger = false (ação humana).
+   */
+  async encerrarRotaPorAdmin(params: { courierId: string; motivo: string }): Promise<{
+    success: boolean
+    cancelledOrdersCount: number
+    preservedDeliveredCount: number
+    preservedCancelledCount: number
+    courierNextStatus: 'idle'
+  }> {
+    const { courierId } = params
+    const trimmedMotivo = (params.motivo || '').trim()
+    if (!trimmedMotivo) {
+      throw new Error('[encerrarRotaPorAdmin] motivo é obrigatório para encerrar a rota')
+    }
+
+    const adminRecord = pb.authStore.record as any
+    const adminId = adminRecord?.id || ''
+    const actorName = String(adminRecord?.name || adminRecord?.email || 'Admin')
+
+    try {
+      // 1. Todos os pedidos atribuídos a este entregador
+      const courierOrders = await pb.collection<OrderRecord>('orders').getFullList({
+        filter: `courier_id='${courierId}'`,
+        requestKey: null,
+      })
+
+      // 2. Plano puro: o que será cancelado e o que fica intacto
+      const plan = buildRotaEncerramentoPlan({
+        courierId,
+        motivo: trimmedMotivo,
+        orders: courierOrders,
+      })
+      const now = new Date().toISOString()
+      const cancelPayload = buildEncerrarRotaOrderCancelPayload(plan.cancelReasonApplied, now)
+
+      // 3. Cancelar todas as pendentes/em trânsito com o MESMO motivo
+      let cancelledOrdersCount = 0
+      for (const orderId of plan.cancelOrderIds) {
+        const order = courierOrders.find((o) => o.id === orderId)
+        try {
+          await pbWriteRetry(() => pb.collection('orders').update(orderId, { ...cancelPayload }), {
+            op: 'encerrarRotaPorAdmin',
+          })
+          cancelledOrdersCount++
+        } catch (upErr) {
+          console.error(`[encerrarRotaPorAdmin] Falha ao cancelar pedido ${orderId}:`, upErr)
+          throw upErr
+        }
+
+        // Auditoria por pedido: ação humana do admin (system_trigger=false explícito)
+        try {
+          await pb.collection('audit_trail').create({
+            user_id: adminId,
+            collection: 'orders',
+            record_id: orderId,
+            courier_id: courierId,
+            action: 'encerrar_rota_admin',
+            field: 'status',
+            old_value: order?.status || 'desconhecido',
+            new_value: 'cancelled',
+            timestamp: now,
+            metadata: {
+              system_trigger: false,
+              actor_name: actorName,
+              motivo: plan.cancelReasonApplied,
+              tracking_code: order?.tracking_code || '',
+              route_batch_key: order?.route_batch_key || '',
+              note: 'Encerramento de rota pelo admin na Torre de Controle (emergência)',
+            },
+          })
+        } catch (eAudit) {
+          console.warn('[encerrarRotaPorAdmin] Falha ao registrar audit_trail do pedido:', eAudit)
+        }
+      }
+
+      // 4. Auditoria consolidada do encerramento
+      try {
+        const batchKey =
+          courierOrders.find((o) => Boolean(o.route_batch_key))?.route_batch_key || ''
+        await pb.collection('audit_trail').create({
+          user_id: adminId,
+          collection: 'orders',
+          record_id: plan.cancelOrderIds[0] || '',
+          courier_id: courierId,
+          action: 'encerrar_rota_admin',
+          field: 'route_finished',
+          old_value: 'false',
+          new_value: 'true',
+          timestamp: now,
+          metadata: {
+            system_trigger: false,
+            actor_name: actorName,
+            motivo: plan.cancelReasonApplied,
+            route_batch_key: batchKey,
+            cancelled_orders: cancelledOrdersCount,
+            preserved_delivered: plan.preservedDeliveredIds.length,
+            preserved_cancelled: plan.preservedCancelledIds.length,
+            note: 'Rota encerrada pelo admin na Torre de Controle (ação humana de emergência)',
+          },
+        })
+      } catch (eAuditClose) {
+        console.warn(
+          '[encerrarRotaPorAdmin] Falha ao registrar audit_trail consolidado:',
+          eAuditClose,
+        )
+      }
+
+      // 5. Entregador sai de busy e volta para idle
+      try {
+        await pb.collection('users').update(courierId, { status: 'idle' })
+      } catch (userErr) {
+        console.warn(
+          '[encerrarRotaPorAdmin] Não foi possível atualizar status do entregador:',
+          userErr,
+        )
+      }
+
+      // 6. Notificar o entregador
+      try {
+        await this.createNotification({
+          user_id: courierId,
+          title: 'Rota Encerrada pela Central',
+          message: `Sua rota foi encerrada pela central. ${cancelledOrdersCount} entrega(s) cancelada(s). Motivo: ${plan.cancelReasonApplied}`,
+          type: 'order',
+          read: false,
+        })
+      } catch (notifErr) {
+        console.warn('[encerrarRotaPorAdmin] Erro ao notificar entregador:', notifErr)
+      }
+
+      return {
+        success: true,
+        cancelledOrdersCount,
+        preservedDeliveredCount: plan.preservedDeliveredIds.length,
+        preservedCancelledCount: plan.preservedCancelledIds.length,
+        courierNextStatus: 'idle',
+      }
+    } catch (err) {
+      console.error('[encerrarRotaPorAdmin] Erro ao encerrar rota:', err)
       throw err
     }
   },
