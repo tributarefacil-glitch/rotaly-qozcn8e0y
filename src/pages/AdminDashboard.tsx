@@ -125,7 +125,8 @@ import { calculateRealKmForOrder } from '@/lib/telemetryKmEngine'
 import { calculateCourierFuelMetrics } from '@/hooks/useCourierFuelMetrics'
 import { getCanonicalCourierBalance } from '@/services/canonicalCourierTotalsService'
 import { getReferenceMonthKey } from '@/services/kmAuditEngineService'
-import { calculateFuelKmPayment } from '@/services/fuelKmPaymentService'
+import { getCanonicalCardPaymentFields, resolveCardOfficialKm } from '@/lib/canonicalCardDisplay'
+import { resolveFuelParams } from '@/lib/fuelDefaults'
 import { useReactiveFuelDiscount } from '@/hooks/useReactiveFuelDiscount'
 import type {
   OrderRecord,
@@ -2024,6 +2025,16 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
                           advances: fuelAdvances,
                           settings,
                         })
+                        // Parâmetros de combustível resolvidos 1x (precedência
+                        // entregador > veículo > empresa > padrão), usados pelo
+                        // card de KM Pagamento quando o motor não entrega o
+                        // combustível oficial do período.
+                        const resolvedFuelParams = resolveFuelParams({
+                          vehicleType: acc.courier.vehicle_type,
+                          courierConsumptionKml: acc.courier.consumption_kml,
+                          courierFuelPrice: acc.courier.fuel_price,
+                          settings: (settings || null) as Record<string, unknown> | null,
+                        })
 
                         const balanceNum = canonicalBal.saldo
                         const totalAdvancesNum = canonicalBal.totalAdvances
@@ -2291,18 +2302,22 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
                                   </div>
                                 )}
 
-                              {/* CARD EXCLUSIVO ADMIN: KM PAGAMENTO DE COMBUSTÍVEL (percentual vigente do motor canônico) */}
+                              {/* CARD EXCLUSIVO ADMIN: KM PAGAMENTO DE COMBUSTÍVEL (BUG 3: consome
+                                  os campos canônicos do MESMO getCanonicalCourierBalance do saldo —
+                                  identidade total com o rodapé do modal; nunca recalcula por orders) */}
                               {(() => {
-                                const courierFuelPayment = calculateFuelKmPayment({
-                                  orders: activeFuelOrdersPool.filter(
-                                    (o) => o.courier_id === acc.courier.id,
-                                  ),
-                                  courier: acc.courier,
-                                  periodFilter: fuelPeriodFilter,
-                                  manualDiscountPct: adminManualDiscountPct,
-                                  settings,
-                                })
-
+                                const canonicalPayment = getCanonicalCardPaymentFields(canonicalBal)
+                                const cardKmViarioOficial = resolveCardOfficialKm(
+                                  canonicalBal.kmOficial,
+                                  canonicalBal,
+                                )
+                                const cardCombustivelOficial = Number(
+                                  (
+                                    (cardKmViarioOficial /
+                                      Math.max(resolvedFuelParams.consumptionKml, 0.0001)) *
+                                    resolvedFuelParams.pricePerLiter
+                                  ).toFixed(2),
+                                )
                                 return (
                                   <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800/60 space-y-1 text-[11px]">
                                     <div className="flex items-center justify-between">
@@ -2323,23 +2338,21 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
                                         <strong className="text-emerald-700 dark:text-emerald-300">
                                           {isBicycle
                                             ? '0.0 km'
-                                            : `${courierFuelPayment.kmPagamento.toFixed(1)} km`}
+                                            : `${canonicalPayment.kmPagamento.toFixed(1)} km`}
                                         </strong>
                                       </span>
                                       <span className="font-mono text-sm font-black text-emerald-700 dark:text-emerald-400">
                                         {isBicycle
                                           ? 'R$ 0,00'
-                                          : `R$ ${courierFuelPayment.combustivelPagamento.toFixed(2)}`}
+                                          : `R$ ${canonicalPayment.combustivelPagamento.toFixed(2)}`}
                                       </span>
                                     </div>
                                     <div className="text-[9px] text-slate-400 pt-0.5 border-t border-emerald-200/50 dark:border-emerald-900/40 flex justify-between">
                                       <span>
-                                        Viário oficial:{' '}
-                                        {courierFuelPayment.kmViarioOficial.toFixed(1)} km
+                                        Viário oficial: {cardKmViarioOficial.toFixed(1)} km
                                       </span>
                                       <span>
-                                        Combustível oficial: R${' '}
-                                        {courierFuelPayment.combustivelViarioOficial.toFixed(2)}
+                                        Combustível oficial: R$ {cardCombustivelOficial.toFixed(2)}
                                       </span>
                                     </div>
                                   </div>

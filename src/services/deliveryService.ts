@@ -8,7 +8,7 @@ import {
   buildRotaEncerramentoPlan,
   buildEncerrarRotaOrderCancelPayload,
 } from '@/services/encerrarRotaService'
-import { getOperationalWindow } from '../lib/operationalWindow'
+import { getOperationalWindow, getOperationalMonthStart } from '../lib/operationalWindow'
 import { pbWriteRetry, sleepWithJitter } from '@/lib/pbWriteRetry'
 import { safeSetLocalStorage } from '@/lib/safeStorage'
 import type {
@@ -615,11 +615,11 @@ export const deliveryService = {
       }
     }
 
-    // Contar pedidos criados no mês atual
+    // Contar pedidos criados no mês atual (BUG 1: janela operacional Brasília,
+    // dia 1 às 05:00 — mesma fonte de getOperationalMonthStart, nunca Date local)
     const now = new Date()
-    const firstDayOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
-      .toISOString()
-      .replace('T', ' ')
+    const monthStart = getOperationalMonthStart(now)
+    const firstDayOfMonth = new Date(monthStart.timestamp).toISOString().replace('T', ' ')
 
     try {
       const res = await pb.collection<OrderRecord>('orders').getList(1, 1, {
