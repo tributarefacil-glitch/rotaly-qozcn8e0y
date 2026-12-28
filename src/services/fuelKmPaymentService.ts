@@ -25,7 +25,7 @@ import {
   resolveFuelDiscountPct,
 } from '@/services/canonicalCourierTotalsService'
 import { deriveRouteBatchKey } from '@/lib/routeBatchHelper'
-import { isCurrentMonthInTz, isSameDayInTz } from '@/lib/operationalWindow'
+import { getOperationalWeekRange, isCurrentMonthInTz, isSameDayInTz } from '@/lib/operationalWindow'
 import { resolveFuelParams } from '@/lib/fuelDefaults'
 
 export interface FuelPaymentBatchInput {
@@ -176,12 +176,12 @@ export function calculateFuelKmPayment(params: CalculateFuelKmPaymentParams): Fu
     }
 
     if (periodFilter === 'week') {
-      const dayOfWeek = now.getDay()
-      const diffToMonday = (dayOfWeek + 6) % 7
-      const monday = new Date(now)
-      monday.setDate(now.getDate() - diffToMonday)
-      monday.setHours(0, 0, 0, 0)
-      return t >= monday.getTime()
+      // BUG 1 corrigido: antes montava segunda-feira ad hoc (getDay/setDate),
+      // dependendo do fuso da máquina que executava o cálculo. Agora usa a
+      // janela operacional canônica de 7 dias de Brasília (05h do dia
+      // operacional de 6 dias atrás até 23h59 do dia operacional de hoje).
+      const weekWindow = getOperationalWeekRange(now)
+      return t >= weekWindow.start && t <= weekWindow.end
     }
 
     return true

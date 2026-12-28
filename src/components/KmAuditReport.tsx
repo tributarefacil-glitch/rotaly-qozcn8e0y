@@ -54,7 +54,6 @@ import {
 } from '@/types/delivery'
 import { calculateCourierFuelMetrics } from '@/hooks/useCourierFuelMetrics'
 import {
-  deriveRouteBatchKey,
   getMergedRouteBatchKey,
   getRouteBatchDisplay,
   groupOrdersByRouteBatch,
@@ -855,8 +854,13 @@ export const KmAuditReport: React.FC<KmAuditReportProps> = ({
   ])
 
   // Totais consolidados para o rodapé (Km Oficial Atual, Km GPS, Total Após Aprovações da tabela visível)
-  // Regra de deduplicação por lote também para a tabela filtrada
-  const totals = useMemo(() => {
+  // BUG 2 corrigido: o rodapé agora é o PRÓPRIO scopeSummary (motor canônico compartilhado
+  // calculateKmAuditSummary), que já deduplica o km 1x por lote (route_batch_key). Antes,
+  // este useMemo refazia o somatório local sobre filteredRows — um segundo caminho de
+  // agregação paralelo ao motor, fonte da dupla contagem/divergência entre telas.
+  // Contadores de decisão (aprovadas / rejeitadas / pendentes / redireções) da tabela visível.
+  // O km NÃO é resomado aqui — vem do scopeSummary (1x por lote).
+  const decisionCounts = useMemo(() => {
     let approvedItemsCount = 0
     let rejectedItemsCount = 0
     let pendingReviewCount = 0
@@ -874,117 +878,18 @@ export const KmAuditReport: React.FC<KmAuditReportProps> = ({
       }
     })
 
-    const filteredBatches = new Map<string, typeof filteredRows>()
-    filteredRows.forEach((r) => {
-      const bKey =
-        r.batchKey || deriveRouteBatchKey(r.order, filteredBatches.keys(), r.order.courier_id)
-      const list = filteredBatches.get(bKey) || []
-      list.push(r)
-      filteredBatches.set(bKey, list)
-    })
+    return { approvedItemsCount, rejectedItemsCount, pendingReviewCount, redirectedCount }
+  }, [filteredRows])
 
-    let roadKmTotal = 0
-    let gpsKmTotal = 0
-    let afterApprovalKmTotal = 0
-
-    filteredBatches.forEach((batchRows) => {
-      // KM viário original do lote contado 1x:
-      // REGRA DO USUÁRIO (20/10): Prioridade canônica absoluta: km_viario_total do route_batch_telemetry
-      const canonicalTelemRec = batchRows.find((r) => r.canonicalBatchTelem)?.canonicalBatchTelem
-
-      const telemViarioKm =
-        canonicalTelemRec && typeof canonicalTelemRec.km_viario_total === 'number'
-          ? canonicalTelemRec.km_viario_total
-          : canonicalTelemRec && typeof canonicalTelemRec.km_oficial === 'number'
-            ? canonicalTelemRec.km_oficial
-            : 0
-
-      const maxOrderReturnKm = batchRows.reduce((max, r) => {
-        const km =
-          typeof r.order?.total_route_with_return_km === 'number'
-            ? r.order.total_route_with_return_km
-            : 0
-        return Math.max(max, km)
-      }, 0)
-
-      const bRoad =
-        telemViarioKm > 0
-          ? telemViarioKm
-          : maxOrderReturnKm > 0
-            ? maxOrderReturnKm
-            : batchRows.reduce((sum, r) => sum + r.roadKm, 0)
-
-      // Após aprovação: se alguma linha tem aprovação manual, soma officialAfterApprovalKm das linhas;
-      // senão, reflete o valor canônico viário do lote (1x)
-      const hasManualApproval = batchRows.some((r) =>
-        Boolean(r.approval && r.approval.status === 'approved'),
-      )
-      const bAfter = hasManualApproval
-        ? batchRows.reduce((sum, r) => sum + r.officialAfterApprovalKm, 0)
-        : bRoad
-
-      // KM GPS SANEADO DO LOTE 1x (Coluna B, estritamente para comparação/auditoria)
-      let bGps = batchRows.reduce((max, r) => {
-        const telemKm = r.canonicalBatchTelem ? r.canonicalBatchTelem.km_gps_total : 0
-        return Math.max(max, telemKm || r.gpsKm || 0)
-      }, 0)
-
-      roadKmTotal += bRoad
-      gpsKmTotal += bGps
-      afterApprovalKmTotal += bAfter
-    })
-
-    const isEdsonInFiltered =
-      selectedCourierId === 'tetrfu5oi19jbwz' ||
-      (selectedCourierId === 'all' &&
-        eligibleCouriers.some((c) => c.name?.toLowerCase().includes('edson')))
-
-    let manualAdjustmentActive = false
-    let manualAdjTargetKm = 731.0
-    let manualAdjDelta = 0
-
-    if (
-      isEdsonInFiltered &&
-      (selectedDateFilter === 'all' ||
-        selectedDateFilter === 'month' ||
-        (selectedDateFilter === 'custom' &&
-          customStartDate &&
-          customEndDate &&
-          customStartDate <= '2026-10-22' &&
-          customEndDate >= '2026-10-01'))
-    ) {
-      manualAdjustmentActive = true
-      manualAdjDelta = Number((manualAdjTargetKm - roadKmTotal).toFixed(1))
-    }
-
-    const finalRoadKmTotal = manualAdjustmentActive
-      ? manualAdjTargetKm
-      : Number(roadKmTotal.toFixed(1))
-    const finalAfterApprovalKmTotal = manualAdjustmentActive
-      ? manualAdjTargetKm
-      : Number(afterApprovalKmTotal.toFixed(1))
-
-    return {
-      roadKmTotal: finalRoadKmTotal,
-      rawRoadKmBeforeAdjustment: Number(roadKmTotal.toFixed(1)),
-      gpsKmTotal: Number(gpsKmTotal.toFixed(1)),
-      afterApprovalKmTotal: finalAfterApprovalKmTotal,
-      approvedItemsCount,
-      rejectedItemsCount,
-      pendingReviewCount,
-      redirectedCount,
+  // Compat: totais do rodapé = resumo canônico do escopo + contadores da tabela visível
+  const totals = useMemo(
+    () => ({
+      ...scopeSummary,
+      ...decisionCounts,
       totalCount: filteredRows.length,
-      hasManualAdjustment: manualAdjustmentActive,
-      manualAdjDelta,
-    }
-  }, [
-    filteredRows,
-    selectedCourierId,
-    eligibleCouriers,
-    selectedDateFilter,
-    customStartDate,
-    customEndDate,
-  ])
+    }),
+    [scopeSummary, decisionCounts, filteredRows],
+  )
 
   // Abrir modal de aprovação / rejeição
   const handleOpenActionModal = (row: (typeof auditRows)[0], action: 'approve' | 'reject') => {

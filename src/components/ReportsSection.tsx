@@ -63,6 +63,7 @@ import {
   getCivilPartsInTz,
   getOperationalWindow,
   getOperationalMonthStart,
+  getOperationalWeekRange,
   isCurrentMonthInTz,
   isNeutralizedSystemError,
   isTimestampInOperationalWindow,
@@ -211,9 +212,9 @@ export const ReportsSection: React.FC<ReportsSectionProps> = ({
         const endStr = opWindow.endPbString
         filter = `(created >= '${startStr}' && created <= '${endStr}') || (route_started = true && route_finished != true) || (route_released != true && (status = 'pending' || status = 'assigned'))`
       } else if (period === 'week') {
-        const opWindow = getOperationalWindow(now)
-        const sevenDaysAgoStart = opWindow.start - 6 * 24 * 60 * 60 * 1000
-        const startStr = formatPbTimestamp(new Date(sevenDaysAgoStart))
+        // BUG 1 corrigido: janela canônica getOperationalWeekRange (Brasília)
+        const weekWindow = getOperationalWeekRange(now)
+        const startStr = formatPbTimestamp(new Date(weekWindow.start))
         filter = `created >= '${startStr}' || route_finished_at >= '${startStr}' || actual_arrival >= '${startStr}'`
       } else if (period === 'month') {
         const monthStart = getOperationalMonthStart(now)

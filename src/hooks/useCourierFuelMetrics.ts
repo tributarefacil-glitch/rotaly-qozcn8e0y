@@ -23,6 +23,7 @@ import { deriveRouteBatchKey, groupOrdersByRouteBatch } from '@/lib/routeBatchHe
 import {
   getOperationalWindow,
   isAdvancePostCutoff,
+  getOperationalWeekRange,
   isCurrentMonthInTz,
   parseSafeTimestamp,
 } from '@/lib/operationalWindow'
@@ -290,9 +291,11 @@ export function calculateCourierFuelMetrics(params: {
       return ts >= opWindow.start && ts <= opWindow.end
     }
     if (periodFilter === 'week') {
+      // BUG 1 corrigido: janela "Últimos 7 dias" canônica da lib operationalWindow
+      // (05h do dia operacional de 6 dias atrás até 23h59 de hoje, fuso Brasília).
       const ts = parseSafeTimestamp(advRaw) || 0
-      const sevenDaysAgoStart = opWindow.start - 6 * 24 * 60 * 60 * 1000
-      return ts >= sevenDaysAgoStart
+      const weekWindow = getOperationalWeekRange(now)
+      return ts >= weekWindow.start && ts <= weekWindow.end
     }
     if (periodFilter === 'month') {
       return isCurrentMonthInTz(advRaw, now)
@@ -399,9 +402,11 @@ export function calculateCourierFuelMetrics(params: {
       return ts >= opWindow.start && ts <= opWindow.end
     }
     if (periodFilter === 'week') {
+      // BUG 1 corrigido: janela "Últimos 7 dias" canônica da lib operationalWindow,
+      // igual à usada pelo motor canônico e pela Auditoria de KM.
       const oTs = parseSafeTimestamp(oDateVal) || 0
-      const sevenDaysAgoStart = opWindow.start - 6 * 24 * 60 * 60 * 1000
-      return oTs >= sevenDaysAgoStart
+      const weekWindow = getOperationalWeekRange(now)
+      return oTs >= weekWindow.start && oTs <= weekWindow.end
     }
     if (periodFilter === 'month') {
       return isCurrentMonthInTz(oDateVal, now)

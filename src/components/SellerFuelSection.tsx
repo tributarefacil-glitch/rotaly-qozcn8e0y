@@ -30,6 +30,7 @@ import {
   formatPbTimestamp,
   getOperationalWindow,
   getOperationalMonthStart,
+  getOperationalWeekRange,
   isCurrentMonthInTz,
 } from '@/lib/operationalWindow'
 import { CourierFuelSummaryCard } from '@/components/CourierFuelSummaryCard'
@@ -117,7 +118,6 @@ export const SellerFuelSection: React.FC<SellerFuelSectionProps> = ({
       }
 
       const currentDate = new Date()
-      const opWindow = getOperationalWindow(currentDate)
 
       // Se já temos a pool 'all' ou o histórico em cache, podemos derivar em memória
       if (
@@ -127,7 +127,8 @@ export const SellerFuelSection: React.FC<SellerFuelSectionProps> = ({
       ) {
         const full = fullSellerOrdersCacheRef.current
         const monthStart = getOperationalMonthStart(currentDate)
-        const sevenDaysAgoStart = opWindow.start - 6 * 24 * 60 * 60 * 1000
+        const weekWindow = getOperationalWeekRange(currentDate)
+        const weekStartStr = formatPbTimestamp(new Date(weekWindow.start))
         const derived = full.filter((o) => {
           if (fuelPeriodFilter === 'all') return true
           const created = o.created || ''
@@ -141,8 +142,8 @@ export const SellerFuelSection: React.FC<SellerFuelSectionProps> = ({
             )
           }
           if (fuelPeriodFilter === 'week') {
-            const startStr = formatPbTimestamp(new Date(sevenDaysAgoStart))
-            return created >= startStr || finished >= startStr || arrival >= startStr
+            // BUG 1 corrigido: janela canônica getOperationalWeekRange (Brasília)
+            return created >= weekStartStr || finished >= weekStartStr || arrival >= weekStartStr
           }
           return true
         })
@@ -157,8 +158,9 @@ export const SellerFuelSection: React.FC<SellerFuelSectionProps> = ({
         const monthStart = getOperationalMonthStart(currentDate)
         filter = `created >= '${monthStart.pbString}' || route_finished_at >= '${monthStart.pbString}' || actual_arrival >= '${monthStart.pbString}'`
       } else if (fuelPeriodFilter === 'week') {
-        const sevenDaysAgoStart = opWindow.start - 6 * 24 * 60 * 60 * 1000
-        const startStr = formatPbTimestamp(new Date(sevenDaysAgoStart))
+        // BUG 1 corrigido: janela canônica getOperationalWeekRange (Brasília)
+        const weekWindow = getOperationalWeekRange(currentDate)
+        const startStr = formatPbTimestamp(new Date(weekWindow.start))
         filter = `created >= '${startStr}' || route_finished_at >= '${startStr}' || actual_arrival >= '${startStr}'`
       } else {
         filter = ''
@@ -368,15 +370,15 @@ export const SellerFuelSection: React.FC<SellerFuelSectionProps> = ({
 
       const advDate = new Date(adv.date || adv.created || Date.now())
       const now = new Date()
-      const opWindow = getOperationalWindow(now)
 
       if (fuelPeriodFilter === 'month') {
         return isCurrentMonthInTz(advDate, now)
       }
 
       if (fuelPeriodFilter === 'week') {
-        const sevenDaysAgoStart = opWindow.start - 6 * 24 * 60 * 60 * 1000
-        return advDate.getTime() >= sevenDaysAgoStart
+        // BUG 1 corrigido: janela canônica getOperationalWeekRange (Brasília)
+        const weekWindow = getOperationalWeekRange(now)
+        return advDate.getTime() >= weekWindow.start && advDate.getTime() <= weekWindow.end
       }
 
       return true
