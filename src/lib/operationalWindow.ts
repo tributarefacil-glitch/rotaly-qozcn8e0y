@@ -391,6 +391,57 @@ export function getOperationalMonthStart(referenceDate: Date = new Date()): {
 }
 
 /**
+ * Janela operacional COMPLETA do MÊS corrente no fuso de Brasília (FONTE ÚNICA do filtro 'Este Mês'):
+ * Início = 05:00:00.000 do dia 1 do mês operacional; Fim = 23:59:59.999 do dia operacional de hoje.
+ * TODAS as telas (admin, vendedor, APK) devem usar esta janela — nunca recalcular localmente.
+ */
+export function getOperationalMonthRange(referenceDate: Date = new Date()): OperationalWindow {
+  const monthStart = getOperationalMonthStart(referenceDate)
+  const opWindow = getOperationalWindow(referenceDate)
+  return {
+    start: monthStart.timestamp,
+    end: opWindow.end,
+    dateStr: opWindow.dateStr,
+    startPbString: monthStart.pbString,
+    endPbString: opWindow.endPbString,
+  }
+}
+
+/**
+ * Janela operacional dos ÚLTIMOS 7 DIAS no fuso de Brasília (FONTE ÚNICA do filtro 'Últimos 7 dias'):
+ * Início = 05:00:00.000 do dia operacional de 6 dias atrás; Fim = 23:59:59.999 do dia operacional de hoje.
+ */
+export function getOperationalWeekRange(referenceDate: Date = new Date()): OperationalWindow {
+  const opWindow = getOperationalWindow(referenceDate)
+  const start = opWindow.start - 6 * 24 * 60 * 60 * 1000
+  return {
+    start,
+    end: opWindow.end,
+    dateStr: opWindow.dateStr,
+    startPbString: new Date(start).toISOString().replace('T', ' '),
+    endPbString: opWindow.endPbString,
+  }
+}
+
+/**
+ * Janela operacional de PERÍODO PERSONALIZADO com fallback canônico:
+ * datas inválidas → null; um dos campos vazio → janela do mês corrente.
+ */
+export function resolvePeriodWindow(
+  periodFilter: 'all' | 'today' | 'week' | 'month' | 'custom',
+  customStartDate?: string,
+  customEndDate?: string,
+  referenceDate: Date = new Date(),
+): OperationalWindow | null {
+  if (periodFilter === 'all') return null
+  if (periodFilter === 'today') return getOperationalWindow(referenceDate)
+  if (periodFilter === 'week') return getOperationalWeekRange(referenceDate)
+  if (periodFilter === 'month') return getOperationalMonthRange(referenceDate)
+  const win = getCustomOperationalWindow(customStartDate || '', customEndDate || '')
+  return win || getOperationalMonthRange(referenceDate)
+}
+
+/**
  * Helper unificado para verificar se um timestamp pertence a um período:
  * - 'today' → dentro da janela operacional de SP (opWindow.start <= ts <= opWindow.end)
  * - 'week' → >= start da janela operacional de 7 dias operacionais atrás (opWindow.start - 6 dias)
