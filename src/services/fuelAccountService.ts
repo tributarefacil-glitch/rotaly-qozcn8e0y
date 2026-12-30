@@ -21,7 +21,7 @@ import {
   getCivilDateKeyInTz,
   isAdvancePostCutoff,
   isBeforeCurrentMonthInTz,
-  isCurrentMonthInTz,
+  getOperationalWindow,
   parseSafeTimestamp,
 } from '@/lib/operationalWindow'
 import { groupOrdersByRouteBatch } from '@/lib/routeBatchHelper'
@@ -463,12 +463,15 @@ export class FuelAccountService {
 
     if (!isBicycle) {
       const now = new Date()
-      const window30dStartTs = now.getTime() - 30 * 24 * 3600000
+      // Janela operacional (fuso Brasília 05h-23h59) — FONTE ÚNICA operationalWindow:
+      // 30 dias operacionais = dia operacional de hoje + os 29 dias operacionais anteriores.
+      const opWindowNow = getOperationalWindow(now)
+      const window30dStartTs = opWindowNow.start - 29 * 24 * 3600000
 
       // Pedidos dos últimos 30 dias corridos
       const orders30d = courierOrders.filter((o) => {
         const orderDateVal = o.route_finished_at || o.actual_arrival || o.created
-        const orderTs = new Date(orderDateVal).getTime()
+        const orderTs = parseSafeTimestamp(orderDateVal)
         return orderTs >= window30dStartTs
       })
 

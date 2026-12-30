@@ -119,7 +119,8 @@ import { getMyCompany, type ResolvedCompany } from '@/lib/companyResolver'
 import {
   getOperationalWindow,
   formatPbTimestamp,
-  getOperationalMonthStart,
+  getOperationalMonthRange,
+  isOrderInPeriod,
 } from '@/lib/operationalWindow'
 import { calculateRealKmForOrder } from '@/lib/telemetryKmEngine'
 import { calculateCourierFuelMetrics } from '@/hooks/useCourierFuelMetrics'
@@ -1312,7 +1313,7 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
     refDate: Date,
   ): OrderRecord[] => {
     if (period === 'all') return pool
-    const monthStart = getOperationalMonthStart(refDate)
+    const monthRange = getOperationalMonthRange(refDate)
     const sevenDaysAgoStart = windowObj.start - 6 * 24 * 60 * 60 * 1000
 
     return pool.filter((o) => {
@@ -1328,7 +1329,8 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
         return created >= startStr || finished >= startStr || arrival >= startStr
       }
       if (period === 'month') {
-        const startStr = monthStart.pbString
+        // FONTE ÚNICA: getOperationalMonthRange (Brasília 05h-23h59) — mesma janela das demais telas
+        const startStr = monthRange.startPbString
         return created >= startStr || finished >= startStr || arrival >= startStr
       }
       if (period === 'week') {
@@ -1392,8 +1394,9 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
         // Exclui pedidos cancelados e route_started=false sem actual_arrival
         filter = `status != 'cancelled' && (route_started = true || actual_arrival != null) && (created >= '${opWindow.startPbString}' || route_finished_at >= '${opWindow.startPbString}' || actual_arrival >= '${opWindow.startPbString}')`
       } else if (fuelPeriodFilter === 'month') {
-        const monthStart = getOperationalMonthStart(currentDate)
-        filter = `status != 'cancelled' && (route_started = true || actual_arrival != null) && (created >= '${monthStart.pbString}' || route_finished_at >= '${monthStart.pbString}' || actual_arrival >= '${monthStart.pbString}')`
+        // FONTE ÚNICA: getOperationalMonthRange (Brasília 05h-23h59) — mesma janela das demais telas
+        const monthRange = getOperationalMonthRange(currentDate)
+        filter = `status != 'cancelled' && (route_started = true || actual_arrival != null) && (created >= '${monthRange.startPbString}' || route_finished_at >= '${monthRange.startPbString}' || actual_arrival >= '${monthRange.startPbString}')`
       } else if (fuelPeriodFilter === 'week') {
         const sevenDaysAgoStart = opWindow.start - 6 * 24 * 60 * 60 * 1000
         const startStr = new Date(sevenDaysAgoStart).toISOString().replace('T', ' ')
@@ -1551,7 +1554,8 @@ export default function AdminDashboard({ defaultTab = 'overview' }: AdminDashboa
       return advTs >= opWindow.start && advTs <= opWindow.end
     }
     if (fuelPeriodFilter === 'month') {
-      return advDate.getMonth() === now.getMonth() && advDate.getFullYear() === now.getFullYear()
+      // FONTE ÚNICA: janela operacional do mês (Brasília 05h-23h59), igual às demais telas
+      return isOrderInPeriod(advDate, 'month', now)
     }
     if (fuelPeriodFilter === 'week') {
       const sevenDaysAgoStart = opWindow.start - 6 * 24 * 60 * 60 * 1000

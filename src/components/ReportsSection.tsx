@@ -62,9 +62,8 @@ import {
   formatPbTimestamp,
   getCivilPartsInTz,
   getOperationalWindow,
-  getOperationalMonthStart,
+  getOperationalMonthRange,
   getOperationalWeekRange,
-  isCurrentMonthInTz,
   isNeutralizedSystemError,
   isTimestampInOperationalWindow,
   isTodayOrder,
@@ -217,8 +216,9 @@ export const ReportsSection: React.FC<ReportsSectionProps> = ({
         const startStr = formatPbTimestamp(new Date(weekWindow.start))
         filter = `created >= '${startStr}' || route_finished_at >= '${startStr}' || actual_arrival >= '${startStr}'`
       } else if (period === 'month') {
-        const monthStart = getOperationalMonthStart(now)
-        const startStr = monthStart.pbString
+        // FONTE ÚNICA: janela operacional do mês corrente via getOperationalMonthRange (Brasília 05h-23h59)
+        const monthRange = getOperationalMonthRange(now)
+        const startStr = monthRange.startPbString
         filter = `created >= '${startStr}' || route_finished_at >= '${startStr}' || actual_arrival >= '${startStr}'`
       } else {
         // all: sem filtro de data
@@ -293,8 +293,11 @@ export const ReportsSection: React.FC<ReportsSectionProps> = ({
         return relevantTs >= sevenDaysAgoStart
       }
       if (period === 'month') {
+        // Mesma janela operacional das demais telas (via getOperationalMonthRange)
+        const monthWindow = getOperationalMonthRange(now)
         const dateVal = o.route_finished_at || o.actual_arrival || o.created
-        return isCurrentMonthInTz(dateVal, now)
+        const itemTs = parseSafeTimestamp(dateVal)
+        return itemTs >= monthWindow.start && itemTs <= monthWindow.end
       }
       return true
     })

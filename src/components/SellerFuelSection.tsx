@@ -29,9 +29,9 @@ import { fuelAccountService } from '@/services/fuelAccountService'
 import {
   formatPbTimestamp,
   getOperationalWindow,
-  getOperationalMonthStart,
+  getOperationalMonthRange,
   getOperationalWeekRange,
-  isCurrentMonthInTz,
+  parseSafeTimestamp,
 } from '@/lib/operationalWindow'
 import { CourierFuelSummaryCard } from '@/components/CourierFuelSummaryCard'
 import { CourierDeliveryHistoryModal } from '@/components/CourierDeliveryHistoryModal'
@@ -368,17 +368,19 @@ export const SellerFuelSection: React.FC<SellerFuelSectionProps> = ({
         return false
       }
 
-      const advDate = new Date(adv.date || adv.created || Date.now())
+      const advTs = parseSafeTimestamp(adv.date || adv.created)
       const now = new Date()
 
       if (fuelPeriodFilter === 'month') {
-        return isCurrentMonthInTz(advDate, now)
+        // BUG 1 corrigido: janela canônica getOperationalMonthRange (Brasília 05h-23h59)
+        const monthWindow = getOperationalMonthRange(now)
+        return advTs >= monthWindow.start && advTs <= monthWindow.end
       }
 
       if (fuelPeriodFilter === 'week') {
         // BUG 1 corrigido: janela canônica getOperationalWeekRange (Brasília)
         const weekWindow = getOperationalWeekRange(now)
-        return advDate.getTime() >= weekWindow.start && advDate.getTime() <= weekWindow.end
+        return advTs >= weekWindow.start && advTs <= weekWindow.end
       }
 
       return true

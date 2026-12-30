@@ -70,9 +70,8 @@ import {
   getCustomOperationalWindow,
   getOperationalWindow,
   isAdvancePostCutoff,
-  isCurrentMonthInTz,
   parseSafeTimestamp,
-  getOperationalMonthStart,
+  getOperationalMonthRange,
 } from '@/lib/operationalWindow'
 import { buildCourierCustomerMessage, openCustomerWhatsApp } from '@/lib/whatsappTracking'
 import { toast } from 'sonner'
@@ -209,13 +208,15 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
     }
 
     if (periodFilter === 'month') {
-      const monthStart = getOperationalMonthStart(now)
+      // FONTE ÚNICA: janela operacional do mês corrente via getOperationalMonthRange
+      // (fuso America/Sao_Paulo, início 05h do dia 1, fim 23h59 do dia operacional de hoje)
+      const monthRange = getOperationalMonthRange(now)
       return {
         type: 'month' as const,
-        start: monthStart.timestamp,
-        end: opWindow.end,
-        startPbString: monthStart.pbString,
-        endPbString: opWindow.endPbString,
+        start: monthRange.start,
+        end: monthRange.end,
+        startPbString: monthRange.startPbString,
+        endPbString: monthRange.endPbString,
         label: 'Este Mês',
       }
     }
@@ -749,7 +750,8 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
 
   // Aplicar filtros de período, status e busca
   const filteredItems = useMemo(() => {
-    const now = new Date()
+    // Janela operacional do mês corrente (fuso Brasília 05h-23h59) — FONTE ÚNICA operationalWindow
+    const currentMonthWindow = getOperationalMonthRange(new Date())
 
     return historyItems.filter((item) => {
       // Filtro de período (respeitando fuso America/Sao_Paulo e janela operacional)
@@ -767,8 +769,8 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
           return false
         }
       } else if (periodFilter === 'month') {
-        const isCurrentMonth = isCurrentMonthInTz(item.dateObj, now)
-        if (!isCurrentMonth) return false
+        // Mesma janela operacional das demais telas (via getOperationalMonthRange)
+        if (ts < currentMonthWindow.start || ts > currentMonthWindow.end) return false
       } else if (periodFilter === 'custom') {
         if (!activeOperationalWindow) return false
         if (ts < activeOperationalWindow.start || ts > activeOperationalWindow.end) {
@@ -808,7 +810,6 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
 
   // Totais do período filtrado com CARRY-OVER contínuo e agregação de conjuntas
   const metricsSummary = useMemo(() => {
-    const now = new Date()
     const cutoffDateStr = courier?.cutoff_date || undefined
     const cutoffTime = cutoffDateStr ? new Date(cutoffDateStr).getTime() : 0
     const hasCutoff = Boolean(cutoffDateStr && !isNaN(cutoffTime) && cutoffTime > 0)
@@ -840,7 +841,8 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
         return parsedAdvTs >= activeOperationalWindow.start
       }
       if (periodFilter === 'month') {
-        return isCurrentMonthInTz(advRaw, now)
+        const advTs = parsedAdvTs || 0
+        return advTs >= currentMonthWindow.start && advTs <= currentMonthWindow.end
       }
       if (periodFilter === 'custom') {
         if (!activeOperationalWindow) return false
