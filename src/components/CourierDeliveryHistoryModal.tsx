@@ -816,6 +816,10 @@ export const CourierDeliveryHistoryModal: React.FC<CourierDeliveryHistoryModalPr
     const openingBal =
       typeof courier?.opening_balance === 'number' ? courier.opening_balance : carryOverBalance
 
+    // Janela operacional do mês corrente (fuso Brasília 05h-23h59) — escopo próprio deste memo,
+    // idêntica à usada pelo filtro de itens acima (FONTE ÚNICA operationalWindow)
+    const currentMonthWindow = getOperationalMonthRange(new Date())
+
     // Filtrar adiantamentos pós-corte de acordo com o periodFilter (fuso America/Sao_Paulo)
     // Regra 1a/3: totalAdvances/totalAdiantado deve somar SOMENTE registros com entry_type === 'advance'
     // (ou entry_type vazio/ausente por retrocompatibilidade) E status !== 'cancelled'.
